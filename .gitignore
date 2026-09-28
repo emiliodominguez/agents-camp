@@ -14,3 +14,6 @@ dist
 
 # Verification screenshots dropped at the repo root
 /*.png
+
+# Local implementation plans and run records
+/.plans/
