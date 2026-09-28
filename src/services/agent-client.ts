@@ -1,14 +1,7 @@
 import type { Villager } from '../../shared/agents'
+import { encounterId, type EncounterKey } from '../../shared/encounters'
 import type { AgentHarnessId } from '../../shared/harnesses'
-import type {
-  AgentQuestion,
-  AgentStatus,
-  ChatLine,
-  ClientMessage,
-  ServerMessage,
-  SkillSummary,
-  UsageSnapshot
-} from '../../shared/protocol'
+import type { AgentQuestion, AgentStatus, ChatLine, ClientMessage, ServerMessage, SkillSummary, UsageSnapshot } from '../../shared/protocol'
 
 /**
  * Browser-side client for the agent backend. Opens a WebSocket (proxied through
@@ -50,126 +43,131 @@ const errorListeners = new Set<ErrorListener>()
 
 let socket: WebSocket | undefined
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined
+const encounteredKeys = new Map<string, EncounterKey>()
+const registeredOnConnection = new Set<string>()
+let pendingHistory: string | undefined
 
 function notifyConnection(state: AgentConnectionState): void {
-  for (const listener of connectionListeners) {
-    listener(state)
-  }
+	for (const listener of connectionListeners) {
+		listener(state)
+	}
 }
 
 function socketUrl(): string {
-  const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws'
+	const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws'
 
-  return `${protocol}://${window.location.host}/agents`
+	return `${protocol}://${window.location.host}/agents`
 }
 
 function connect(): void {
-  notifyConnection('connecting')
+	notifyConnection('connecting')
 
-  const ws = new WebSocket(socketUrl())
-  socket = ws
+	const ws = new WebSocket(socketUrl())
+	socket = ws
 
-  ws.addEventListener('open', () => {
-    notifyConnection('connected')
-  })
+	ws.addEventListener('open', () => {
+		notifyConnection('connected')
+		if (pendingHistory !== undefined) requestHistory(pendingHistory)
+	})
 
-  ws.addEventListener('message', (event) => {
-    let message: ServerMessage
+	ws.addEventListener('message', (event) => {
+		let message: ServerMessage
 
-    try {
-      message = JSON.parse(event.data as string) as ServerMessage
-    } catch {
-      return
-    }
+		try {
+			message = JSON.parse(event.data as string) as ServerMessage
+		} catch {
+			return
+		}
 
-    if (message.type === 'hello') {
-      for (const listener of helloListeners) {
-        listener(message)
-      }
-    } else if (message.type === 'roster') {
-      for (const listener of rosterListeners) {
-        listener(message.villagers)
-      }
-    } else if (message.type === 'spawned') {
-      for (const listener of spawnedListeners) {
-        listener(message.villager)
-      }
-    } else if (message.type === 'removed') {
-      for (const listener of removedListeners) {
-        listener(message.agentId)
-      }
-    } else if (message.type === 'status') {
-      for (const listener of statusListeners) {
-        listener(message.agentId, message.status)
-      }
-    } else if (message.type === 'token') {
-      for (const listener of tokenListeners) {
-        listener(message.agentId, message.text)
-      }
-    } else if (message.type === 'reply') {
-      for (const listener of replyListeners) {
-        listener(message.agentId, message.text, message.harness)
-      }
-    } else if (message.type === 'history') {
-      for (const listener of historyListeners) {
-        listener(message.agentId, message.lines)
-      }
-    } else if (message.type === 'tool') {
-      for (const listener of toolListeners) {
-        listener(message.agentId, { name: message.name, input: message.input, summary: message.summary, harness: message.harness })
-      }
-    } else if (message.type === 'question') {
-      for (const listener of questionListeners) {
-        listener(message.agentId, message.question, message.harness)
-      }
-    } else if (message.type === 'skills') {
-      for (const listener of skillsListeners) {
-        listener(message.skills)
-      }
-    } else if (message.type === 'usage') {
-      for (const listener of usageListeners) {
-        listener(message.usage)
-      }
-    } else if (message.type === 'error') {
-      for (const listener of errorListeners) {
-        listener(message.agentId, message.message, message.harness)
-      }
-    }
-  })
+		if (message.type === 'hello') {
+			for (const listener of helloListeners) {
+				listener(message)
+			}
+		} else if (message.type === 'roster') {
+			for (const listener of rosterListeners) {
+				listener(message.villagers)
+			}
+		} else if (message.type === 'spawned') {
+			for (const listener of spawnedListeners) {
+				listener(message.villager)
+			}
+		} else if (message.type === 'removed') {
+			for (const listener of removedListeners) {
+				listener(message.agentId)
+			}
+		} else if (message.type === 'status') {
+			for (const listener of statusListeners) {
+				listener(message.agentId, message.status)
+			}
+		} else if (message.type === 'token') {
+			for (const listener of tokenListeners) {
+				listener(message.agentId, message.text)
+			}
+		} else if (message.type === 'reply') {
+			for (const listener of replyListeners) {
+				listener(message.agentId, message.text, message.harness)
+			}
+		} else if (message.type === 'history') {
+			for (const listener of historyListeners) {
+				listener(message.agentId, message.lines)
+			}
+		} else if (message.type === 'tool') {
+			for (const listener of toolListeners) {
+				listener(message.agentId, { name: message.name, input: message.input, summary: message.summary, harness: message.harness })
+			}
+		} else if (message.type === 'question') {
+			for (const listener of questionListeners) {
+				listener(message.agentId, message.question, message.harness)
+			}
+		} else if (message.type === 'skills') {
+			for (const listener of skillsListeners) {
+				listener(message.skills)
+			}
+		} else if (message.type === 'usage') {
+			for (const listener of usageListeners) {
+				listener(message.usage)
+			}
+		} else if (message.type === 'error') {
+			for (const listener of errorListeners) {
+				listener(message.agentId, message.message, message.harness)
+			}
+		}
+	})
 
-  ws.addEventListener('close', () => {
-    socket = undefined
-    notifyConnection('disconnected')
+	ws.addEventListener('close', () => {
+		socket = undefined
+		registeredOnConnection.clear()
+		notifyConnection('disconnected')
 
-    if (reconnectTimer === undefined) {
-      reconnectTimer = setTimeout(() => {
-        reconnectTimer = undefined
-        connect()
-      }, 1500)
-    }
-  })
+		if (reconnectTimer === undefined) {
+			reconnectTimer = setTimeout(() => {
+				reconnectTimer = undefined
+				connect()
+			}, 1500)
+		}
+	})
 
-  ws.addEventListener('error', () => {
-    ws.close()
-  })
+	ws.addEventListener('error', () => {
+		ws.close()
+	})
 }
 
 /** Send a typed client message if the socket is open. */
 function sendMessage(message: ClientMessage): boolean {
-  if (socket === undefined || socket.readyState !== WebSocket.OPEN) {
-    return false
-  }
+	if (socket === undefined || socket.readyState !== WebSocket.OPEN) {
+		return false
+	}
 
-  socket.send(JSON.stringify(message))
+	socket.send(JSON.stringify(message))
 
-  return true
+	return true
 }
 
 /** Open the connection (idempotent). Call once at startup. */
 export function startAgentClient(): void {
-  if (socket === undefined) {
-    connect()
-  }
+	if (socket === undefined) {
+		connect()
+	}
 }
 
 /**
@@ -179,7 +177,21 @@ export function startAgentClient(): void {
  * @param text - The player's message.
  */
 export function sendChat(agentId: string, text: string): boolean {
-  return sendMessage({ type: 'chat', agentId, text })
+	const key = encounteredKeys.get(agentId)
+	if (key !== undefined && !registeredOnConnection.has(agentId)) requestEncounter(key)
+	return sendMessage({ type: 'chat', agentId, text })
+}
+
+/** Lazily register a generated local without requesting a provider turn.
+ * @param key - Deterministic identity; no prompt or agent fields cross the wire.
+ * @returns Whether registration was delivered on the current connection.
+ */
+export function requestEncounter(key: EncounterKey): boolean {
+	const id = encounterId(key)
+	encounteredKeys.set(id, key)
+	const sent = sendMessage({ type: 'encounter', key })
+	if (sent) registeredOnConnection.add(id)
+	return sent
 }
 
 /**
@@ -188,7 +200,9 @@ export function sendChat(agentId: string, text: string): boolean {
  * @param agentId - The villager.
  */
 export function requestHistory(agentId: string): void {
-  sendMessage({ type: 'history', agentId })
+	const key = encounteredKeys.get(agentId)
+	if (key !== undefined && !registeredOnConnection.has(agentId)) requestEncounter(key)
+	pendingHistory = sendMessage({ type: 'history', agentId }) ? undefined : agentId
 }
 
 /**
@@ -197,15 +211,15 @@ export function requestHistory(agentId: string): void {
  * @param options - Spawn options.
  */
 export function sendSpawn(options: {
-  name: string
-  persona: string
-  sprite: string
-  tile: { column: number; row: number }
-  dotColor?: string
-  toolScope?: 'conversational' | 'read-only' | 'full'
-  harness?: import('../../shared/harnesses').AgentHarnessId
+	name: string
+	persona: string
+	sprite: string
+	tile: { column: number; row: number }
+	dotColor?: string
+	toolScope?: 'conversational' | 'read-only' | 'full'
+	harness?: import('../../shared/harnesses').AgentHarnessId
 }): void {
-  sendMessage({ type: 'spawn', ...options })
+	sendMessage({ type: 'spawn', ...options })
 }
 
 /**
@@ -214,12 +228,12 @@ export function sendSpawn(options: {
  * @param agentId - The villager to remove.
  */
 export function sendRemove(agentId: string): void {
-  sendMessage({ type: 'remove', agentId })
+	sendMessage({ type: 'remove', agentId })
 }
 
 /** Ask the server to add the starter villagers (idempotent). */
 export function sendSeed(): void {
-  sendMessage({ type: 'seed' })
+	sendMessage({ type: 'seed' })
 }
 
 /**
@@ -229,10 +243,10 @@ export function sendSeed(): void {
  * @param fields - The fields to set; only provided fields are changed.
  */
 export function sendUpdate(
-  agentId: string,
-  fields: { name?: string; persona?: string; harness?: import('../../shared/harnesses').AgentHarnessId }
+	agentId: string,
+	fields: { name?: string; persona?: string; harness?: import('../../shared/harnesses').AgentHarnessId }
 ): void {
-  sendMessage({ type: 'update', agentId, ...fields })
+	sendMessage({ type: 'update', agentId, ...fields })
 }
 
 /**
@@ -243,89 +257,89 @@ export function sendUpdate(
  * @param answers - The chosen option labels.
  */
 export function sendAnswer(agentId: string, toolUseId: string, answers: string[]): void {
-  sendMessage({ type: 'answer', agentId, toolUseId, answers })
+	sendMessage({ type: 'answer', agentId, toolUseId, answers })
 }
 
 export function onAgentStatus(listener: StatusListener): () => void {
-  statusListeners.add(listener)
+	statusListeners.add(listener)
 
-  return () => statusListeners.delete(listener)
+	return () => statusListeners.delete(listener)
 }
 
 export function onAgentToken(listener: TokenListener): () => void {
-  tokenListeners.add(listener)
+	tokenListeners.add(listener)
 
-  return () => tokenListeners.delete(listener)
+	return () => tokenListeners.delete(listener)
 }
 
 export function onAgentReply(listener: ReplyListener): () => void {
-  replyListeners.add(listener)
+	replyListeners.add(listener)
 
-  return () => replyListeners.delete(listener)
+	return () => replyListeners.delete(listener)
 }
 
 export function onAgentHello(listener: HelloListener): () => void {
-  helloListeners.add(listener)
+	helloListeners.add(listener)
 
-  return () => helloListeners.delete(listener)
+	return () => helloListeners.delete(listener)
 }
 
 export function onRoster(listener: RosterListener): () => void {
-  rosterListeners.add(listener)
+	rosterListeners.add(listener)
 
-  return () => rosterListeners.delete(listener)
+	return () => rosterListeners.delete(listener)
 }
 
 export function onSpawned(listener: SpawnedListener): () => void {
-  spawnedListeners.add(listener)
+	spawnedListeners.add(listener)
 
-  return () => spawnedListeners.delete(listener)
+	return () => spawnedListeners.delete(listener)
 }
 
 export function onRemoved(listener: RemovedListener): () => void {
-  removedListeners.add(listener)
+	removedListeners.add(listener)
 
-  return () => removedListeners.delete(listener)
+	return () => removedListeners.delete(listener)
 }
 
 export function onHistory(listener: HistoryListener): () => void {
-  historyListeners.add(listener)
+	historyListeners.add(listener)
 
-  return () => historyListeners.delete(listener)
+	return () => historyListeners.delete(listener)
 }
 
 export function onAgentTool(listener: ToolListener): () => void {
-  toolListeners.add(listener)
+	toolListeners.add(listener)
 
-  return () => toolListeners.delete(listener)
+	return () => toolListeners.delete(listener)
 }
 
 export function onAgentQuestion(listener: QuestionListener): () => void {
-  questionListeners.add(listener)
+	questionListeners.add(listener)
 
-  return () => questionListeners.delete(listener)
+	return () => questionListeners.delete(listener)
 }
 
 export function onSkills(listener: SkillsListener): () => void {
-  skillsListeners.add(listener)
+	skillsListeners.add(listener)
 
-  return () => skillsListeners.delete(listener)
+	return () => skillsListeners.delete(listener)
 }
 
 export function onUsage(listener: UsageListener): () => void {
-  usageListeners.add(listener)
+	usageListeners.add(listener)
 
-  return () => usageListeners.delete(listener)
+	return () => usageListeners.delete(listener)
 }
 
 export function onConnectionChange(listener: ConnectionListener): () => void {
-  connectionListeners.add(listener)
+	connectionListeners.add(listener)
 
-  return () => connectionListeners.delete(listener)
+	return () => connectionListeners.delete(listener)
 }
 
 export function onAgentError(listener: ErrorListener): () => void {
-  errorListeners.add(listener)
+	errorListeners.add(listener)
 
-  return () => errorListeners.delete(listener)
+	return () => errorListeners.delete(listener)
 }

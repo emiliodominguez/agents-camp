@@ -1,0 +1,205 @@
+.conversation {
+	&:global(.chat) {
+		overflow: hidden;
+	}
+	:global(header) {
+		padding: 17px 19px;
+	}
+	:global(.chat-agent-copy) {
+		gap: 5px;
+	}
+	:global(#chat-title) {
+		font-size: 23px;
+		font-weight: 600;
+		letter-spacing: -0.5px;
+		line-height: 1.05;
+	}
+	:global(.header-status) {
+		font-size: 12px;
+	}
+	:global(.chat-avatar) {
+		border-radius: 15px;
+		width: 51px;
+		height: 55px;
+	}
+	:global(.chat-avatar .dot) {
+		display: none;
+	}
+	:global(.chat-actions) {
+		align-items: center;
+		gap: 4px;
+	}
+	:global(.chat-actions .instructions-toggle) {
+		min-width: 0;
+		padding: 8px 9px;
+		border-radius: 10px;
+		font-size: 11px;
+	}
+	:global(.transcript) {
+		padding: 21px 24px;
+		min-height: 100px;
+		flex: 1;
+	}
+	:global(.transcript .line .text) {
+		font-size: 14px;
+		line-height: 1.65;
+		border-radius: 15px;
+	}
+	:global(.composer) {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		align-items: end;
+		gap: 10px;
+		padding: 15px 20px 19px;
+		border-top: 0;
+		background-color: var(--panel-bg);
+	}
+	:global(.composer textarea) {
+		width: 100%;
+		flex: 1;
+		min-width: 0;
+		resize: vertical;
+		min-height: 62px;
+		max-height: 150px;
+		border: 1px solid var(--panel-border);
+		border-radius: 15px;
+		padding: 12px 14px;
+		font: 14px/1.5 var(--font-body);
+	}
+	:global(.composer button) {
+		height: 46px;
+		border: none;
+		border-radius: 13px;
+		padding: 0 19px;
+		font-size: 13px;
+	}
+	:global(.composer button:disabled) {
+		opacity: 0.5;
+	}
+	:global(.instructions) {
+		padding: 18px 21px;
+		max-height: 270px;
+		overflow-y: auto;
+	}
+	:global(.instructions .remove) {
+		font-size: 11px;
+		border: 0;
+		border-radius: 8px;
+		padding: 7px 10px;
+		margin-bottom: 12px;
+	}
+}
+.greeting {
+	padding: 16px 4px 22px;
+}
+.greeting > span {
+	display: inline-block;
+	padding: 6px 10px;
+	border-radius: 10px;
+	background-color: var(--surface-active);
+	color: var(--text-muted);
+	font-size: 11px;
+	text-transform: capitalize;
+}
+.greeting > p {
+	font-family: var(--font-display);
+	font-size: clamp(22px, 2.2vw, 29px);
+	font-weight: 450;
+	letter-spacing: -0.5px;
+	line-height: 1.35;
+	margin: 18px 0 15px;
+	max-width: 490px;
+}
+.greeting > small {
+	color: var(--text-muted);
+	font-size: 12px;
+	display: block;
+}
+.greeting > small::first-letter {
+	text-transform: uppercase;
+}
+.suggestions {
+	padding: 0 23px;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 7px;
+}
+.suggestions button {
+	background-color: var(--surface);
+	border: 1px solid var(--panel-border);
+	border-radius: 12px;
+	font: 12px/1.4 var(--font-body);
+	padding: 8px 12px;
+	text-align: left;
+}
+.connection-note {
+	font-size: 10px;
+	color: var(--text-muted);
+	margin: 16px 24px 0;
+	line-height: 1.4;
+}
+.runtime {
+	color: var(--text-muted);
+	font-size: 12px;
+	line-height: 1.5;
+	margin: 0 0 10px;
+}
+@media (max-width: 767px) {
+	.conversation {
+		:global(header) {
+			flex-wrap: nowrap;
+			align-items: center;
+			padding: 13px 12px;
+			gap: 7px;
+		}
+		:global(#chat-title) {
+			font-size: 19px;
+		}
+		:global(.chat-avatar) {
+			width: 40px;
+			height: 46px;
+		}
+		:global(.chat-agent-summary) {
+			gap: 7px;
+		}
+		:global(.chat-actions .instructions-toggle) {
+			padding: 7px 5px;
+			font-size: 10px;
+		}
+		:global(.chat-actions) {
+			width: auto;
+		}
+		:global(.transcript) {
+			padding: 15px 17px;
+		}
+		:global(.composer) {
+			padding: 13px 13px 16px;
+			gap: 7px;
+		}
+		:global(.composer textarea) {
+			font-size: 16px;
+			padding: 10px;
+		}
+		:global(.composer button) {
+			padding: 0 14px;
+		}
+	}
+	.greeting {
+		padding: 5px 1px 10px;
+	}
+	.greeting > p {
+		font-size: 23px;
+		line-height: 1.3;
+	}
+	.suggestions {
+		padding: 0 17px;
+		gap: 6px;
+	}
+	.suggestions button {
+		font-size: 11px;
+		padding: 7px 9px;
+	}
+	.connection-note {
+		margin: 12px 17px 0;
+	}
+}

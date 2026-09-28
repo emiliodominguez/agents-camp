@@ -1,12 +1,18 @@
 # Agents Camp
 
-A pixel-art village where coding agents from different harnesses
-appear as walkable characters you can stand next to and talk to.
+A playful pixel-art world where every trail leads to another region and every
+local has a different story. Explore six procedural biomes, investigate odd
+curiosities, collect sparks, and chat with generated people about whatever is
+on your mind. Saved conversations and custom companions remain available.
 
-**Status:** walkable medieval camp with a WebSocket agent backend. Phaser renders
-a 26x20 world with CraftPix village/field sprites, roads, homes, fences, camp
-props, and animated villagers. Solid renders the roster, spawn dialog, chat
-panel, skill list, and usage view.
+Move with **WASD/arrows**, hold **Shift** to run, or **click/tap** a destination.
+Press **E** near a local or curiosity. Walk through an edge trail to travel, or
+open the **Map** for four adjacent travel actions and your visited regions.
+**M**, **J** and **P** open the map, journal and people. **New journey** and a
+reproducible share link are available inside the map.
+
+The interface uses locally served Bricolage Grotesque and Outfit, with ivory,
+sky, ink and apricot chrome that follows the system colour preference.
 
 ## Stack
 
@@ -15,7 +21,7 @@ panel, skill list, and usage view.
 - **Node + ws** — agent backend, one session per villager
 - **Claude Agent SDK** — persistent Claude Code harness sessions
 - **Codex CLI** — turn-based Codex harness sessions
-- **Vite 8 + TypeScript 6**
+- **Vite 8 + TypeScript 7**
 
 ## Harnesses
 
@@ -42,8 +48,9 @@ Currently supported:
 - **Codex CLI** (`codex`) — live when the `codex` command is available. Runs
   `codex exec` per turn inside the villager's private workspace. Codex turns
   count in usage with input, output, and cached-input token buckets.
-- **Mock fallback** — if a villager's chosen harness is unavailable, that
-  villager serves canned persona-flavoured replies.
+- **Local dialogue fallback** — if a character's chosen harness is unavailable,
+  clearly labelled local dialogue responds to greetings, occupations, interests,
+  stories and riddles. It explicitly reports when a request needs live AI.
 
 Switching a villager between harnesses closes the old runtime session and starts
 a fresh session on the next message. The saved transcript stays attached to the
@@ -53,10 +60,15 @@ transcript lines show which harness produced them.
 
 ## Agents
 
-Each villager has a role persona, tool-scope, harness, sprite, home, dot colour,
-and private workspace at `.agents/workspace/<id>/`. Stand next to one and press
-**E** to chat. Messages stream back into the transcript, and the status bubble
-tracks idle/working/talking.
+Each region has two to five generated locals with distinct names, occupations
+and greeting openers. Their identities are deterministic for the journey and
+region. Opening a chat registers the resident without sending an AI turn;
+pressing Send starts the reply. Suggestion buttons only fill an editable draft.
+Generated residents are conversational by default, with no file or shell tools.
+
+Custom companions have a persona, tool scope, harness and sprite. Create or
+manage them in **Companions**; existing saved agents are preserved there. Tool
+workspaces live at `.agents/workspace/<id>/` and are created on the first turn.
 
 Spawned villagers can be configured with:
 
@@ -74,22 +86,18 @@ The roster, transcripts, personas, harness choices, and usage persist under
 
 ## Art & Themes
 
-The world is data-driven. A `Theme` in `src/themes/` bundles the ground tileset,
-character strips, free-placed object sprites, and authored road network.
+Original generated sprites live in `public/assets/woodland/`; source atlases and
+exact image_gen prompts live in `assets/source/`. The old sprite packs are removed.
+A pure seeded generator creates the world independently of the rendering engine.
 
-Current live art uses CraftPix village assets plus field-pack foliage, fences,
-camp props, flags, and campfires. Curated pack extracts live in
-`public/assets/packs/`.
-
-See `docs/assets-and-world.md` for asset rules, retained packs, removed packs,
-and validation.
+See `docs/assets-and-world.md` for generation, persistence and asset preparation.
 
 ## File Layout
 
 Files use kebab-case unless they are conventional entry/config names such as
 `index.ts`, `main.ts`, or `*.d.ts`.
 
-- `src/game/` - Phaser scene, character, furnishing, and world constants
+- `src/game/` - Phaser scene, characters, procedural generator and routing
 - `src/overlay/` - Solid overlay UI and overlay-local state
 - `src/services/` - browser service clients
 - `src/state/` - shared client signals
@@ -101,6 +109,7 @@ See `docs/architecture.md` for the runtime data flow and persistence model.
 ## Run
 
 ```bash
+# Node 22.12+ and pnpm 12.6
 pnpm install
 pnpm dev   # web on http://localhost:5180, backend on ws://localhost:8787
 ```

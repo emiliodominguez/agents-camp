@@ -1,9 +1,12 @@
 import { createSignal } from 'solid-js'
+import { completeObjective } from '../state/expedition'
 
 import type { Villager } from '../../shared/agents'
 import { defaultHarness, type AgentHarnessId } from '../../shared/harnesses'
 import type { AgentStatus, ChatLine, HarnessRuntimeStatus } from '../../shared/protocol'
 import type { AgentConnectionState } from '../services/agent-client'
+import { requestEncounter } from '../services/agent-client'
+import { localById } from '../state/encounters'
 import { villagerById } from '../state/roster'
 
 export type { ChatLine }
@@ -35,15 +38,15 @@ const [arcadeGame, setArcadeGame] = createSignal<string | undefined>(undefined)
 
 /** Open (or restore) the arcade cabinet, always un-minimized. */
 function openDoom(): void {
-  setDoomOpen(true)
-  setDoomMinimized(false)
+	setDoomOpen(true)
+	setDoomMinimized(false)
 }
 
 /** Quit the cabinet entirely (tears down the emulator on unmount). */
 function closeDoom(): void {
-  setDoomOpen(false)
-  setDoomMinimized(false)
-  setArcadeGame(undefined)
+	setDoomOpen(false)
+	setDoomMinimized(false)
+	setArcadeGame(undefined)
 }
 
 /** The villager the player has opened a chat with, or undefined when closed. */
@@ -81,13 +84,13 @@ const dismissedHarnessesKey = 'agents-camp:dismissed-harnesses'
 
 /** Load the dismissed-harness set from localStorage so it survives reloads. */
 function loadDismissedHarnesses(): AgentHarnessId[] {
-  try {
-    const raw = window.localStorage.getItem(dismissedHarnessesKey)
+	try {
+		const raw = window.localStorage.getItem(dismissedHarnessesKey)
 
-    return raw === null ? [] : (JSON.parse(raw) as AgentHarnessId[])
-  } catch {
-    return []
-  }
+		return raw === null ? [] : (JSON.parse(raw) as AgentHarnessId[])
+	} catch {
+		return []
+	}
 }
 
 /** Harness ids whose "needs attention" warning the player has dismissed. */
@@ -100,45 +103,45 @@ const [defaultAgentHarness, setDefaultAgentHarness] = createSignal<AgentHarnessI
 const [agentStatuses, setAgentStatuses] = createSignal<Record<string, AgentStatus>>({})
 
 export {
-  nearbyAgent,
-  nearbyPlot,
-  setNearbyPlot,
-  nearbyShady,
-  setNearbyShady,
-  doomOpen,
-  setDoomOpen,
-  doomMinimized,
-  setDoomMinimized,
-  arcadeGame,
-  setArcadeGame,
-  openDoom,
-  closeDoom,
-  chatAgent,
-  spawnOpen,
-  setSpawnOpen,
-  chatLog,
-  streamingReply,
-  awaitingReply,
-  liveMode,
-  agentConnectionState,
-  setAgentConnectionState,
-  harnessStatuses,
-  dismissedHarnesses,
-  defaultAgentHarness,
-  agentStatuses
+	nearbyAgent,
+	nearbyPlot,
+	setNearbyPlot,
+	nearbyShady,
+	setNearbyShady,
+	doomOpen,
+	setDoomOpen,
+	doomMinimized,
+	setDoomMinimized,
+	arcadeGame,
+	setArcadeGame,
+	openDoom,
+	closeDoom,
+	chatAgent,
+	spawnOpen,
+	setSpawnOpen,
+	chatLog,
+	streamingReply,
+	awaitingReply,
+	liveMode,
+	agentConnectionState,
+	setAgentConnectionState,
+	harnessStatuses,
+	dismissedHarnesses,
+	defaultAgentHarness,
+	agentStatuses
 }
 
 /** Persist the dismissed-harness set to localStorage. */
 function persistDismissedHarnesses(ids: AgentHarnessId[]): void {
-  try {
-    if (ids.length === 0) {
-      window.localStorage.removeItem(dismissedHarnessesKey)
-    } else {
-      window.localStorage.setItem(dismissedHarnessesKey, JSON.stringify(ids))
-    }
-  } catch {
-    // Storage unavailable — dismissals just won't persist across reloads.
-  }
+	try {
+		if (ids.length === 0) {
+			window.localStorage.removeItem(dismissedHarnessesKey)
+		} else {
+			window.localStorage.setItem(dismissedHarnessesKey, JSON.stringify(ids))
+		}
+	} catch {
+		// Storage unavailable — dismissals just won't persist across reloads.
+	}
 }
 
 /**
@@ -149,33 +152,29 @@ function persistDismissedHarnesses(ids: AgentHarnessId[]): void {
  * @param id - The harness to silence.
  */
 export function dismissHarness(id: AgentHarnessId): void {
-  setDismissedHarnesses((current) => {
-    if (current.includes(id)) {
-      return current
-    }
+	setDismissedHarnesses((current) => {
+		if (current.includes(id)) {
+			return current
+		}
 
-    const next = [...current, id]
-    persistDismissedHarnesses(next)
+		const next = [...current, id]
+		persistDismissedHarnesses(next)
 
-    return next
-  })
+		return next
+	})
 }
 
 /** Restore all dismissed harness warnings. */
 export function restoreDismissedHarnesses(): void {
-  setDismissedHarnesses([])
-  persistDismissedHarnesses([])
+	setDismissedHarnesses([])
+	persistDismissedHarnesses([])
 }
 
 /** Record backend runtime status from the WebSocket hello message. */
-export function setBackendStatus(status: {
-  live: boolean
-  harnesses: HarnessRuntimeStatus[]
-  defaultHarness: AgentHarnessId
-}): void {
-  setLiveMode(status.live)
-  setHarnessStatuses(status.harnesses)
-  setDefaultAgentHarness(status.defaultHarness)
+export function setBackendStatus(status: { live: boolean; harnesses: HarnessRuntimeStatus[]; defaultHarness: AgentHarnessId }): void {
+	setLiveMode(status.live)
+	setHarnessStatuses(status.harnesses)
+	setDefaultAgentHarness(status.defaultHarness)
 }
 
 /**
@@ -184,13 +183,13 @@ export function setBackendStatus(status: {
  * @param agentId - The nearby villager's id, or undefined when none is in range.
  */
 export function setNearbyAgent(agentId: string | undefined): void {
-  if (agentId === undefined) {
-    setNearbyAgentSignal(undefined)
+	if (agentId === undefined) {
+		setNearbyAgentSignal(undefined)
 
-    return
-  }
+		return
+	}
 
-  setNearbyAgentSignal(villagerById(agentId))
+	setNearbyAgentSignal(villagerById(agentId) ?? localById(agentId))
 }
 
 /**
@@ -200,7 +199,7 @@ export function setNearbyAgent(agentId: string | undefined): void {
  * @param status - Its new status.
  */
 export function recordAgentStatus(agentId: string, status: AgentStatus): void {
-  setAgentStatuses((current) => ({ ...current, [agentId]: status }))
+	setAgentStatuses((current) => ({ ...current, [agentId]: status }))
 }
 
 /**
@@ -210,23 +209,28 @@ export function recordAgentStatus(agentId: string, status: AgentStatus): void {
  * @param agentId - The villager to talk to.
  */
 export function openChat(agentId: string): void {
-  const villager = villagerById(agentId)
+	const villager = villagerById(agentId) ?? localById(agentId)
 
-  if (villager === undefined) {
-    return
-  }
+	if (villager === undefined) {
+		return
+	}
 
-  setChatAgent(villager)
-  setChatLog([])
-  setStreamingReply('')
-  setAwaitingReply(false)
+	// Register before the panel mounts and requests history. WebSocket messages
+	// are ordered, and registration never starts a provider session or AI turn.
+	if (villager.encounter !== undefined) requestEncounter(villager.encounter.key)
+
+	completeObjective('friends', agentId, 'A new connection · +25 XP')
+	setChatAgent(villager)
+	setChatLog([])
+	setStreamingReply('')
+	setAwaitingReply(false)
 }
 
 /** Close the chat panel. */
 export function closeChat(): void {
-  setChatAgent(undefined)
-  setStreamingReply('')
-  setAwaitingReply(false)
+	setChatAgent(undefined)
+	setStreamingReply('')
+	setAwaitingReply(false)
 }
 
 /**
@@ -236,11 +240,11 @@ export function closeChat(): void {
  * @param lines - The full transcript.
  */
 export function setChatHistory(agentId: string, lines: ChatLine[]): void {
-  if (chatAgent()?.id !== agentId) {
-    return
-  }
+	if (chatAgent()?.id !== agentId) {
+		return
+	}
 
-  setChatLog(lines)
+	setChatLog(lines)
 }
 
 /**
@@ -249,24 +253,24 @@ export function setChatHistory(agentId: string, lines: ChatLine[]): void {
  * @param text - What the player said.
  */
 export function appendPlayerLine(text: string): void {
-  if (chatAgent() === undefined) {
-    return
-  }
+	if (chatAgent() === undefined) {
+		return
+	}
 
-  setChatLog((lines) => [...lines, { kind: 'message', from: 'you', text, at: Date.now() }])
-  setAwaitingReply(true)
+	setChatLog((lines) => [...lines, { kind: 'message', from: 'you', text, at: Date.now() }])
+	setAwaitingReply(true)
 }
 
 /** Show a backend/harness error inline in the open chat and clear pending reply state. */
 export function recordAgentError(agentId: string, message: string, harness?: AgentHarnessId): void {
-  if (chatAgent()?.id !== agentId) {
-    return
-  }
+	if (chatAgent()?.id !== agentId) {
+		return
+	}
 
-  setChatLog((lines) => [...lines, { kind: 'error', message, at: Date.now(), harness }])
-  setStreamingReply('')
-  setAwaitingReply(false)
-  setAgentStatuses((current) => ({ ...current, [agentId]: 'idle' }))
+	setChatLog((lines) => [...lines, { kind: 'error', message, at: Date.now(), harness }])
+	setStreamingReply('')
+	setAwaitingReply(false)
+	setAgentStatuses((current) => ({ ...current, [agentId]: 'idle' }))
 }
 
 /**
@@ -276,12 +280,12 @@ export function recordAgentError(agentId: string, message: string, harness?: Age
  * @param text - The chunk of text.
  */
 export function appendAgentToken(agentId: string, text: string): void {
-  if (chatAgent()?.id !== agentId) {
-    return
-  }
+	if (chatAgent()?.id !== agentId) {
+		return
+	}
 
-  setAwaitingReply(false)
-  setStreamingReply((current) => current + text)
+	setAwaitingReply(false)
+	setStreamingReply((current) => current + text)
 }
 
 /**
@@ -291,13 +295,13 @@ export function appendAgentToken(agentId: string, text: string): void {
  * @param text - The full reply.
  */
 export function commitAgentReply(agentId: string, text: string, harness?: AgentHarnessId): void {
-  if (chatAgent()?.id !== agentId) {
-    return
-  }
+	if (chatAgent()?.id !== agentId) {
+		return
+	}
 
-  setChatLog((lines) => [...lines, { kind: 'message', from: 'agent', text, at: Date.now(), harness }])
-  setStreamingReply('')
-  setAwaitingReply(false)
+	setChatLog((lines) => [...lines, { kind: 'message', from: 'agent', text, at: Date.now(), harness }])
+	setStreamingReply('')
+	setAwaitingReply(false)
 }
 
 /**
@@ -307,18 +311,15 @@ export function commitAgentReply(agentId: string, text: string, harness?: AgentH
  * @param agentId - The villager that called the tool.
  * @param tool - Tool name, input, and summary.
  */
-export function appendAgentTool(
-  agentId: string,
-  tool: { name: string; input: unknown; summary: string; harness?: AgentHarnessId }
-): void {
-  if (chatAgent()?.id !== agentId) {
-    return
-  }
+export function appendAgentTool(agentId: string, tool: { name: string; input: unknown; summary: string; harness?: AgentHarnessId }): void {
+	if (chatAgent()?.id !== agentId) {
+		return
+	}
 
-  setChatLog((lines) => [
-    ...lines,
-    { kind: 'tool', name: tool.name, input: tool.input, summary: tool.summary, at: Date.now(), harness: tool.harness }
-  ])
+	setChatLog((lines) => [
+		...lines,
+		{ kind: 'tool', name: tool.name, input: tool.input, summary: tool.summary, at: Date.now(), harness: tool.harness }
+	])
 }
 
 /**
@@ -327,16 +328,12 @@ export function appendAgentTool(
  * @param agentId - The villager asking.
  * @param question - The question event.
  */
-export function appendAgentQuestion(
-  agentId: string,
-  question: import('../../shared/protocol').AgentQuestion,
-  harness?: AgentHarnessId
-): void {
-  if (chatAgent()?.id !== agentId) {
-    return
-  }
+export function appendAgentQuestion(agentId: string, question: import('../../shared/protocol').AgentQuestion, harness?: AgentHarnessId): void {
+	if (chatAgent()?.id !== agentId) {
+		return
+	}
 
-  setChatLog((lines) => [...lines, { kind: 'question', from: 'agent', at: Date.now(), question, harness }])
+	setChatLog((lines) => [...lines, { kind: 'question', from: 'agent', at: Date.now(), question, harness }])
 }
 
 /**
@@ -346,11 +343,9 @@ export function appendAgentQuestion(
  * @param picks - The chosen option labels.
  */
 export function markQuestionAnswered(toolUseId: string, picks: string[]): void {
-  setChatLog((lines) =>
-    lines.map((line) =>
-      line.kind === 'question' && line.question.toolUseId === toolUseId
-        ? { ...line, question: { ...line.question, answered: picks } }
-        : line
-    )
-  )
+	setChatLog((lines) =>
+		lines.map((line) =>
+			line.kind === 'question' && line.question.toolUseId === toolUseId ? { ...line, question: { ...line.question, answered: picks } } : line
+		)
+	)
 }

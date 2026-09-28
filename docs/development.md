@@ -2,6 +2,8 @@
 
 ## Setup
 
+Use Node 22.12+ and pnpm 12.6.
+
 ```bash
 pnpm install
 cp .env.example .env
@@ -36,7 +38,9 @@ This runs:
 
 1. `pnpm build` - frontend TypeScript and Vite production build
 2. `pnpm exec tsc -p tsconfig.server.json` - backend/shared TypeScript
-3. `pnpm check:assets` - active theme asset path audit
+3. Tooling/test TypeScript checks
+4. `pnpm test` - procedural connectivity and persistence regressions
+5. `pnpm check:assets` - original sprite alpha and frame dimension checks
 
 Run `git diff --check` before commit if edits include manual whitespace changes.
 
@@ -72,4 +76,4 @@ Important defaults:
 - Keep harness-specific runtime logic in its own `server/harnesses/<id>-session.ts`.
 - Keep shared harness metadata in `shared/harnesses/<id>.ts`.
 - Keep generated/runtime files out of git.
-- Use `public/assets/packs/README.md` when adding or removing curated pack extracts.
+- Run `pnpm assets:prepare` to repack the original atlases and update `docs/assets-and-world.md` for art changes.

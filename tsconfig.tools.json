@@ -1,0 +1,5 @@
+{
+	"extends": "./tsconfig.server.json",
+	"compilerOptions": { "lib": ["ES2023", "DOM"] },
+	"include": ["scripts", "tests"]
+}

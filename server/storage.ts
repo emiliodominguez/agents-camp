@@ -1,5 +1,5 @@
 import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, rmSync, unlinkSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import type { Villager } from '../shared/agents'
@@ -17,7 +17,8 @@ import type { ChatLine, VillagerUsage } from '../shared/protocol'
  */
 
 const here = dirname(fileURLToPath(import.meta.url))
-const dataDir = join(here, '..', '.agents')
+// An explicit directory keeps preview servers and tests away from the saved camp.
+const dataDir = process.env.AGENT_DATA_DIR ? resolve(process.env.AGENT_DATA_DIR) : join(here, '..', '.agents')
 const chatsDir = join(dataDir, 'chats')
 const workspacesDir = join(dataDir, 'workspace')
 const rosterPath = join(dataDir, 'villagers.json')
@@ -34,10 +35,10 @@ mkdirSync(workspacesDir, { recursive: true })
  * @returns The absolute workspace path.
  */
 export function ensureWorkspace(agentId: string): string {
-  const path = join(workspacesDir, agentId)
-  mkdirSync(path, { recursive: true })
+	const path = join(workspacesDir, agentId)
+	mkdirSync(path, { recursive: true })
 
-  return path
+	return path
 }
 
 /**
@@ -46,38 +47,38 @@ export function ensureWorkspace(agentId: string): string {
  * @param agentId - The villager whose workspace to remove.
  */
 export function deleteWorkspace(agentId: string): void {
-  const path = join(workspacesDir, agentId)
+	const path = join(workspacesDir, agentId)
 
-  if (existsSync(path)) {
-    try {
-      rmSync(path, { recursive: true, force: true })
-    } catch {
-      // Best effort; if a file is locked we leave it.
-    }
-  }
+	if (existsSync(path)) {
+		try {
+			rmSync(path, { recursive: true, force: true })
+		} catch {
+			// Best effort; if a file is locked we leave it.
+		}
+	}
 }
 
 /**
- * Load the roster from disk. Returns an empty roster on first run — seeding
- * the default villagers is now an explicit UI action so newbies opt in.
+ * Load the roster from disk. First-run rosters are empty; generated residents
+ * are persisted only when a conversation opens.
  *
  * @returns The current villagers.
  */
 export function loadRoster(): Villager[] {
-  if (!existsSync(rosterPath)) {
-    saveRoster([])
+	if (!existsSync(rosterPath)) {
+		saveRoster([])
 
-    return []
-  }
+		return []
+	}
 
-  try {
-    const raw = readFileSync(rosterPath, 'utf8')
-    const parsed = JSON.parse(raw) as Villager[]
+	try {
+		const raw = readFileSync(rosterPath, 'utf8')
+		const parsed = JSON.parse(raw) as Villager[]
 
-    return Array.isArray(parsed) ? parsed : []
-  } catch {
-    return []
-  }
+		return Array.isArray(parsed) ? parsed : []
+	} catch {
+		return []
+	}
 }
 
 /**
@@ -86,12 +87,12 @@ export function loadRoster(): Villager[] {
  * @param villagers - The villagers to persist.
  */
 export function saveRoster(villagers: Villager[]): void {
-  writeFileSync(rosterPath, JSON.stringify(villagers, null, 2), 'utf8')
+	writeFileSync(rosterPath, JSON.stringify(villagers, null, 2), 'utf8')
 }
 
 /** Path to a villager's chat transcript file. */
 function transcriptPath(agentId: string): string {
-  return join(chatsDir, `${agentId}.json`)
+	return join(chatsDir, `${agentId}.json`)
 }
 
 /**
@@ -101,20 +102,20 @@ function transcriptPath(agentId: string): string {
  * @returns The saved lines (oldest first), or an empty array.
  */
 export function loadTranscript(agentId: string): ChatLine[] {
-  const path = transcriptPath(agentId)
+	const path = transcriptPath(agentId)
 
-  if (!existsSync(path)) {
-    return []
-  }
+	if (!existsSync(path)) {
+		return []
+	}
 
-  try {
-    const raw = readFileSync(path, 'utf8')
-    const parsed = JSON.parse(raw) as ChatLine[]
+	try {
+		const raw = readFileSync(path, 'utf8')
+		const parsed = JSON.parse(raw) as ChatLine[]
 
-    return Array.isArray(parsed) ? parsed : []
-  } catch {
-    return []
-  }
+		return Array.isArray(parsed) ? parsed : []
+	} catch {
+		return []
+	}
 }
 
 /**
@@ -124,9 +125,9 @@ export function loadTranscript(agentId: string): ChatLine[] {
  * @param line - The line to append.
  */
 export function appendTranscriptLine(agentId: string, line: ChatLine): void {
-  const lines = loadTranscript(agentId)
-  lines.push(line)
-  writeFileSync(transcriptPath(agentId), JSON.stringify(lines, null, 2), 'utf8')
+	const lines = loadTranscript(agentId)
+	lines.push(line)
+	writeFileSync(transcriptPath(agentId), JSON.stringify(lines, null, 2), 'utf8')
 }
 
 /**
@@ -135,11 +136,11 @@ export function appendTranscriptLine(agentId: string, line: ChatLine): void {
  * @param agentId - The villager.
  */
 export function deleteTranscript(agentId: string): void {
-  const path = transcriptPath(agentId)
+	const path = transcriptPath(agentId)
 
-  if (existsSync(path)) {
-    unlinkSync(path)
-  }
+	if (existsSync(path)) {
+		unlinkSync(path)
+	}
 }
 
 /**
@@ -148,22 +149,22 @@ export function deleteTranscript(agentId: string): void {
  * @returns Per-villager counters keyed by agentId, or an empty map.
  */
 export function loadUsage(): Map<string, VillagerUsage> {
-  if (!existsSync(usagePath)) {
-    return new Map()
-  }
+	if (!existsSync(usagePath)) {
+		return new Map()
+	}
 
-  try {
-    const raw = readFileSync(usagePath, 'utf8')
-    const parsed = JSON.parse(raw) as VillagerUsage[]
+	try {
+		const raw = readFileSync(usagePath, 'utf8')
+		const parsed = JSON.parse(raw) as VillagerUsage[]
 
-    if (!Array.isArray(parsed)) {
-      return new Map()
-    }
+		if (!Array.isArray(parsed)) {
+			return new Map()
+		}
 
-    return new Map(parsed.map((entry) => [entry.agentId, entry]))
-  } catch {
-    return new Map()
-  }
+		return new Map(parsed.map((entry) => [entry.agentId, entry]))
+	} catch {
+		return new Map()
+	}
 }
 
 /**
@@ -172,12 +173,12 @@ export function loadUsage(): Map<string, VillagerUsage> {
  * @param usage - Per-villager counters keyed by agentId.
  */
 export function saveUsage(usage: Map<string, VillagerUsage>): void {
-  writeFileSync(usagePath, JSON.stringify([...usage.values()], null, 2), 'utf8')
+	writeFileSync(usagePath, JSON.stringify([...usage.values()], null, 2), 'utf8')
 }
 
 /** Sanity check during boot. */
 export function describeStorage(): string {
-  const chatCount = readdirSync(chatsDir).filter((file) => file.endsWith('.json')).length
+	const chatCount = readdirSync(chatsDir).filter((file) => file.endsWith('.json')).length
 
-  return `roster=${rosterPath}, chats=${chatsDir} (${chatCount} transcripts), usage=${usagePath}`
+	return `roster=${rosterPath}, chats=${chatsDir} (${chatCount} transcripts), usage=${usagePath}`
 }

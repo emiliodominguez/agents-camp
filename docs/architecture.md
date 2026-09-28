@@ -4,15 +4,17 @@ Agents Camp is a browser game plus a local WebSocket backend.
 
 ## Runtime Shape
 
-- `src/main.ts` starts Phaser and mounts the Solid overlay.
+- `src/main.ts` mounts the Solid overlay and lazily loads the Phaser bootstrap.
 - `src/game/` owns the playable world:
   - `world.ts` defines grid size, spawn points, seed villagers, and tile helpers.
   - `village-scene.ts` loads theme assets, draws the world, moves the player, and syncs live villagers from the backend.
   - `character.ts` wraps a Phaser animated sprite, label, and status bubble.
-  - `furnish.ts` turns a theme into ground, object placements, and blocked cells.
+  - `world-generator.ts` turns a seed and reserved home inputs into connected terrain, sites, props, landmarks and sparks.
 - `src/overlay/` owns the Solid UI:
   - `overlay.tsx` renders roster, harness controls, chat, spawn dialog, skills, and usage.
   - `state.ts` bridges game state and UI state.
+  - `game-hud.tsx` owns exploration chrome, field journal and native map/help dialogs.
+- `src/state/expedition.ts` persists browser-local seeds, objectives and reserved custom homes.
 - `src/services/agent-client.ts` owns the browser WebSocket connection.
 - `server/index.ts` owns backend WebSocket routing, persistence, sessions, and broadcast messages.
 - `shared/` owns types and registries used by both browser and backend.

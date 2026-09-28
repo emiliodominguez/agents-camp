@@ -1,823 +1,734 @@
 import Phaser from 'phaser'
-
 import type { Villager } from '../../shared/agents'
+import { generateResidents } from '../../shared/encounters'
 import { Character, type Facing } from './character'
 import { onAgentStatus, onRemoved, onRoster, onSpawned } from '../services/agent-client'
 import {
-  chatAgent,
-  doomMinimized,
-  doomOpen,
-  openChat,
-  openDoom,
-  setNearbyAgent,
-  setNearbyPlot,
-  setNearbyShady,
-  setSpawnOpen,
-  spawnOpen
+	agentStatuses,
+	chatAgent,
+	doomMinimized,
+	doomOpen,
+	openChat,
+	setNearbyAgent,
+	setNearbyPlot,
+	setNearbyShady,
+	spawnOpen
 } from '../overlay/state'
-import { villagers } from '../state/roster'
-import { activeTheme } from '../themes'
-import { furnish, type Furnishing } from './furnish'
+import { villagerById } from '../state/roster'
+import { setResidents } from '../state/encounters'
+import { skillsOpen } from '../state/skills'
+import { usageOpen } from '../state/usage'
 import {
-  emptyPlots,
-  interactionRadius,
-  campColumns,
-  campRows,
-  playerSpawn,
-  seedVillagers,
-  shadyNpcSpawn,
-  tileSize,
-  tileToPixel
-} from './world'
+	announce,
+	completeObjective,
+	helpOpen,
+	mapOpen,
+	playChime,
+	progress,
+	hasObjective,
+	setPlayerPosition,
+	setWorld,
+	travel
+} from '../state/expedition'
+import { activeTheme } from '../themes'
+import { interactionRadius, campColumns, campRows, tileSize, tileToPixel } from './world'
+import { cellKey, findRoute, generateWorld, type Cell, type Curiosity, type GeneratedWorld } from './world-generator'
 
-/** Set of "column,row" keys for every seed villager's home (so we know where
- * baked homes live). A villager spawning on one of these tiles doesn't plant a
- * new home; the existing baked house is reused. */
-const seedTileKeys = new Set(seedVillagers.map((v) => `${v.tile.column},${v.tile.row}`))
-
-/** Stable tile-key for a cell. */
-function cellKey(cell: { column: number; row: number }): string {
-  return `${cell.column},${cell.row}`
-}
-
-/** Movement speed of the player avatar, in pixels per second. */
-const playerSpeed = 105
-
-/** Movement speed of wandering agents, in pixels per second (a slow amble). */
-const wanderSpeed = 45
-
-/** How far, in tiles, a villager may stray from home while wandering. */
-const wanderRadius = 2.4
-
-/** Texture key for the loaded ground sheet. */
-const groundKey = 'ground'
-
-/** A wandering villager's home anchor and current ambling target. */
 interface WanderState {
-  /** Pixel home position the villager strays around. */
-  home: { x: number; y: number }
-  /** Current pixel target, or undefined while pausing. */
-  target: { x: number; y: number } | undefined
-  /** Seconds remaining to pause before choosing a new target. */
-  pause: number
+	home: Cell
+	target?: { x: number; y: number }
+	pause: number
+}
+interface Mote {
+	image: Phaser.GameObjects.Arc
+	x: number
+	y: number
+	phase: number
+	speed: number
 }
 
-/**
- * The walkable scene. Loads the theme's ground tiles, object sprites, and
- * citizen characters; tiles the ground; draws the seed villagers' homes;
- * spawns characters from the live roster and follows runtime add/remove
- * events; drives a player avatar with the keyboard; opens chat or the spawn
- * dialog on E depending on what's nearby.
- */
+/** A seed-driven woodland. Logical agent homes project onto fresh connected layouts. */
 export class VillageScene extends Phaser.Scene {
-  private player!: Character
-  /** The shady arcade dealer who hides DOOM. Not part of the roster. */
-  private shadyNpc!: Character
-  /** The "pst pst…" speech bubble shown above the dealer when the player is near. */
-  private shadyBubble!: Phaser.GameObjects.Text
-  /** Whether the player is currently within talking range of the dealer. */
-  private nearbyShady = false
-  private cursors: Phaser.Types.Input.Keyboard.CursorKeys | undefined
-  private keys: Record<'W' | 'A' | 'S' | 'D', Phaser.Input.Keyboard.Key> | undefined
-  private talkKey: Phaser.Input.Keyboard.Key | undefined
-
-  private readonly unsubscribers: Array<() => void> = []
-
-  private readonly characters = new Map<string, Character>()
-  private readonly wanderers = new Map<string, WanderState>()
-  /** Sprite images for spawned villagers' homes (seed homes are baked into the layout). */
-  private readonly spawnedHomes = new Map<string, Phaser.GameObjects.Image>()
-  /** Visual affordances over each currently-empty plot, keyed by "column,row". */
-  private readonly plotMarkers = new Map<string, Phaser.GameObjects.Container>()
-
-  private furnishing!: Furnishing
-
-  /** The villager the player is currently close enough to interact with. */
-  private nearbyAgentId: string | undefined
-  /** "column,row" key of the empty plot the player is currently near, if any. */
-  private nearbyPlotKey: string | undefined
-
-  constructor() {
-    super('village')
-  }
-
-  preload(): void {
-    const ground = activeTheme.ground.sheet
-
-    this.load.spritesheet(groundKey, ground.path, {
-      frameWidth: ground.frameSize,
-      frameHeight: ground.frameSize,
-      margin: 0,
-      spacing: ground.margin
-    })
-
-    // Each villager has six directional strips (down/side/up x idle/walk).
-    // The spec's idle/walk sources can differ; archers reuse `_idle` for both.
-    for (const character of activeTheme.characters) {
-      for (const direction of ['d', 's', 'u'] as const) {
-        for (const state of ['idle', 'walk'] as const) {
-          const source = character[state]
-          this.load.spritesheet(
-            `${character.key}-${direction}-${state}`,
-            `${character.pathPrefix}/${direction}${source.suffix}.png`,
-            { frameWidth: character.frameSize, frameHeight: character.frameSize }
-          )
-        }
-      }
-    }
-
-    for (const sprite of Object.values(activeTheme.sprites)) {
-      if (sprite.animation === undefined) {
-        this.load.image(sprite.key, sprite.path)
-
-        continue
-      }
-
-      this.load.spritesheet(sprite.key, sprite.path, {
-        frameWidth: sprite.animation.frameWidth,
-        frameHeight: sprite.animation.frameHeight
-      })
-    }
-  }
-
-  create(): void {
-    this.furnishing = furnish(activeTheme)
-
-    this.registerAnimations()
-    this.registerObjectAnimations()
-    this.drawGround()
-    this.drawObjects()
-    this.syncPlots()
-    this.spawnPlayer()
-    this.spawnShadyNpc()
-    this.bindInput()
-
-    this.cameras.main.setBackgroundColor(activeTheme.backgroundColor)
-    this.cameras.main.setBounds(0, 0, campColumns * tileSize, campRows * tileSize)
-    this.cameras.main.startFollow(this.player, true, 0.12, 0.12)
-
-    this.applyZoom()
-    this.scale.on(Phaser.Scale.Events.RESIZE, this.applyZoom, this)
-
-    // Sync the scene with the live roster: add/remove characters as the
-    // server's roster, spawned, and removed events arrive.
-    this.unsubscribers.push(
-      onRoster((next) => {
-        this.syncCharacters(next)
-        this.syncPlots()
-      }),
-      onSpawned((villager) => {
-        this.addCharacter(villager)
-        this.syncPlots()
-      }),
-      onRemoved((agentId) => {
-        this.removeCharacter(agentId)
-        this.syncPlots()
-      }),
-      onAgentStatus((agentId, status) => {
-        this.characters.get(agentId)?.setStatus(status)
-      })
-    )
-
-    // If the roster already has villagers (e.g. on hot reload), sync now.
-    if (villagers().length > 0) {
-      this.syncCharacters(villagers())
-    }
-
-    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
-      for (const off of this.unsubscribers) {
-        off()
-      }
-    })
-  }
-
-  /**
-   * Zoom the camera to a fixed, comfortable scale and follow the player.
-   */
-  private applyZoom(): void {
-    const baseZoom = 2
-
-    const minTilesAcross = 12
-    const fitZoom = this.scale.width / (minTilesAcross * tileSize)
-
-    const zoom = Math.max(1, Math.min(baseZoom, fitZoom))
-
-    this.cameras.main.setZoom(zoom)
-  }
-
-  override update(_time: number, delta: number): void {
-    // While DOOM is open full-screen the cabinet owns the keyboard — don't let
-    // E or WASD leak into the camp. When minimized the camp stays playable.
-    if (doomOpen() && !doomMinimized()) {
-      this.syncOverlays()
-
-      return
-    }
-
-    this.handleTalkKey()
-    this.updateWanderers(delta)
-
-    // Freeze the player and proximity changes while a chat or spawn dialog is
-    // open so typing doesn't drive the avatar.
-    if (chatAgent() !== undefined || spawnOpen()) {
-      this.syncOverlays()
-
-      return
-    }
-
-    this.movePlayer(delta)
-    this.updateProximity()
-    this.syncOverlays()
-  }
-
-  /** Keep every character's floating name/status overlay tracking its sprite. */
-  private syncOverlays(): void {
-    this.player.syncOverlay()
-    this.shadyNpc.syncOverlay()
-
-    for (const character of this.characters.values()) {
-      character.syncOverlay()
-    }
-  }
-
-  /**
-   * Amble each idle villager slowly around their home, pausing between
-   * strolls. The villager the player is chatting with stops and faces the
-   * player instead.
-   *
-   * @param delta - Milliseconds since the previous frame.
-   */
-  private updateWanderers(delta: number): void {
-    const seconds = delta / 1000
-    const openChatId = chatAgent()?.id
-
-    for (const [id, state] of this.wanderers) {
-      const character = this.characters.get(id)
-
-      if (character === undefined) {
-        continue
-      }
-
-      if (id === openChatId) {
-        character.setMotion(this.directionToward(character, this.player), false)
-        state.target = undefined
-
-        continue
-      }
-
-      if (state.target === undefined) {
-        state.pause -= seconds
-
-        if (state.pause <= 0) {
-          state.target = this.pickWanderTarget(state)
-        } else {
-          character.setMotion(character.currentFacing, false)
-        }
-
-        continue
-      }
-
-      const step = wanderSpeed * seconds
-      const dx = state.target.x - character.x
-      const dy = state.target.y - character.y
-      const distance = Math.hypot(dx, dy)
-
-      if (distance <= step) {
-        character.x = state.target.x
-        character.y = state.target.y
-        character.setMotion(character.currentFacing, false)
-        character.setDepth(Math.floor(character.y / tileSize) + 0.5)
-        state.target = undefined
-        state.pause = 1.5 + Math.random() * 3
-
-        continue
-      }
-
-      const facing: Facing = Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 'left' : 'right') : dy < 0 ? 'up' : 'down'
-      const nextX = character.x + (dx / distance) * step
-      const nextY = character.y + (dy / distance) * step
-
-      if (this.isBlocked(nextX, nextY)) {
-        state.target = undefined
-        state.pause = 0.5
-
-        continue
-      }
-
-      character.x = nextX
-      character.y = nextY
-      character.setMotion(facing, true)
-      character.setDepth(Math.floor(character.y / tileSize) + 0.5)
-    }
-  }
-
-  private pickWanderTarget(state: WanderState): { x: number; y: number } | undefined {
-    for (let attempt = 0; attempt < 6; attempt += 1) {
-      const angle = Math.random() * Math.PI * 2
-      const radius = (0.6 + Math.random() * wanderRadius) * tileSize
-      const x = state.home.x + Math.cos(angle) * radius
-      const y = state.home.y + Math.sin(angle) * radius
-
-      const inBounds =
-        x > tileSize && x < campColumns * tileSize - tileSize && y > tileSize && y < campRows * tileSize - tileSize
-
-      if (inBounds && !this.isBlocked(x, y)) {
-        return { x, y }
-      }
-    }
-
-    return undefined
-  }
-
-  private directionToward(from: Character, to: Character): Facing {
-    const dx = to.x - from.x
-    const dy = to.y - from.y
-
-    return Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 'left' : 'right') : dy < 0 ? 'up' : 'down'
-  }
-
-  /**
-   * Open the nearby villager's chat (E near a villager) or the spawn dialog
-   * (E on an empty plot).
-   */
-  private handleTalkKey(): void {
-    if (this.talkKey === undefined || !Phaser.Input.Keyboard.JustDown(this.talkKey)) {
-      return
-    }
-
-    const active = document.activeElement
-
-    if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
-      return
-    }
-
-    if (this.nearbyShady) {
-      openDoom()
-
-      return
-    }
-
-    if (this.nearbyAgentId !== undefined) {
-      openChat(this.nearbyAgentId)
-
-      return
-    }
-
-    if (this.nearbyPlotKey !== undefined) {
-      setSpawnOpen(true)
-    }
-  }
-
-  /** Tile the ground from the theme's frame pool. */
-  private drawGround(): void {
-    const scale = tileSize / activeTheme.ground.sheet.frameSize
-
-    for (const cell of this.furnishing.ground) {
-      const image = this.add.image(cell.column * tileSize, cell.row * tileSize, groundKey, cell.index)
-
-      image.setOrigin(0, 0)
-      image.setScale(scale)
-      image.setDepth(-1000)
-    }
-  }
-
-  private drawObjects(): void {
-    for (const placement of this.furnishing.objects) {
-      const { x, y } = tileToPixel(placement.column, placement.row)
-      const offsetX = placement.offsetX ?? 0
-      const offsetY = placement.offsetY ?? 0
-
-      const spec = activeTheme.sprites[placement.sprite]
-
-      if (spec?.animation !== undefined) {
-        const sprite = this.add.sprite(x + offsetX, y + tileSize / 2 + offsetY, placement.sprite)
-
-        sprite.setOrigin(0.5, 1)
-        sprite.setDepth(placement.row + offsetY / tileSize)
-        sprite.play(`${placement.sprite}-loop`)
-
-        continue
-      }
-
-      const image = this.add.image(x + offsetX, y + tileSize / 2 + offsetY, placement.sprite)
-
-      image.setOrigin(0.5, 1)
-      image.setDepth(placement.row + offsetY / tileSize)
-    }
-  }
-
-  /**
-   * Currently-active spawn plots: the hand-placed ones, plus any seed home
-   * whose villager isn't present in the live roster.
-   *
-   * @returns Cells the player can spawn a villager on.
-   */
-  private activePlots(): Array<{ column: number; row: number }> {
-    const occupied = new Set(villagers().map((v) => cellKey(v.tile)))
-    const seedPlots = seedVillagers
-      .filter((seed) => !occupied.has(cellKey(seed.tile)))
-      .map((seed) => seed.tile)
-
-    return [...emptyPlots, ...seedPlots]
-  }
-
-  /**
-   * Add or remove plot markers so the visible set matches `activePlots()`.
-   * Called once at scene create and again on every roster change.
-   */
-  private syncPlots(): void {
-    const next = this.activePlots()
-    const nextKeys = new Set(next.map(cellKey))
-
-    // Remove markers for plots that are no longer active.
-    for (const [key, marker] of this.plotMarkers) {
-      if (!nextKeys.has(key)) {
-        marker.destroy()
-        this.plotMarkers.delete(key)
-      }
-    }
-
-    // Add markers for newly-active plots.
-    for (const plot of next) {
-      const key = cellKey(plot)
-
-      if (this.plotMarkers.has(key)) {
-        continue
-      }
-
-      const { x, y } = tileToPixel(plot.column, plot.row)
-      const container = this.add.container(x, y)
-
-      const flowers = this.add.image(0, tileSize / 4, 'flowers-2')
-      flowers.setOrigin(0.5, 1)
-      flowers.setAlpha(0.85)
-
-      const plus = this.add.text(0, -tileSize / 2, '+', {
-        fontFamily: 'ui-monospace, monospace',
-        fontSize: '20px',
-        color: '#ffffff'
-      })
-      plus.setOrigin(0.5, 0.5)
-      plus.setShadow(0, 1, '#000000', 2)
-
-      container.add([flowers, plus])
-      container.setDepth(plot.row + 0.5)
-
-      this.tweens.add({
-        targets: plus,
-        y: plus.y - 3,
-        duration: 1200,
-        yoyo: true,
-        repeat: -1,
-        ease: 'Sine.inOut'
-      })
-
-      this.plotMarkers.set(key, container)
-    }
-  }
-
-  /**
-   * Register looping idle and walk animations for each citizen, one per facing
-   * sheet (down/side/up). Walk plays faster than idle.
-   */
-  private registerAnimations(): void {
-    for (const character of activeTheme.characters) {
-      for (const direction of ['d', 's', 'u'] as const) {
-        const states: Array<{ state: 'idle' | 'walk'; frames: number; rate: number }> = [
-          { state: 'idle', frames: character.idle.frames, rate: 4 },
-          { state: 'walk', frames: character.walk.frames, rate: 8 }
-        ]
-
-        for (const { state, frames, rate } of states) {
-          const textureKey = `${character.key}-${direction}-${state}`
-
-          if (this.anims.exists(textureKey)) {
-            continue
-          }
-
-          this.anims.create({
-            key: textureKey,
-            frames: this.anims.generateFrameNumbers(textureKey, { start: 0, end: frames - 1 }),
-            frameRate: rate,
-            repeat: -1
-          })
-        }
-      }
-    }
-  }
-
-  /** Register looping animations for object sprite strips such as flags and campfires. */
-  private registerObjectAnimations(): void {
-    for (const sprite of Object.values(activeTheme.sprites)) {
-      const animation = sprite.animation
-
-      if (animation === undefined) {
-        continue
-      }
-
-      const key = `${sprite.key}-loop`
-
-      if (this.anims.exists(key)) {
-        continue
-      }
-
-      this.anims.create({
-        key,
-        frames: this.anims.generateFrameNumbers(sprite.key, { start: 0, end: animation.frames - 1 }),
-        frameRate: animation.frameRate,
-        repeat: -1
-      })
-    }
-  }
-
-  /**
-   * Bring the scene in line with the given roster: add any newly-arrived
-   * villagers and remove any that vanished.
-   *
-   * @param next - The latest roster.
-   */
-  private syncCharacters(next: Villager[]): void {
-    const nextIds = new Set(next.map((villager) => villager.id))
-
-    // Add any villager that doesn't have a sprite yet.
-    for (const villager of next) {
-      if (!this.characters.has(villager.id)) {
-        this.addCharacter(villager)
-      }
-    }
-
-    // Remove any character whose villager is gone from the roster.
-    for (const id of [...this.characters.keys()]) {
-      if (!nextIds.has(id)) {
-        this.removeCharacter(id)
-      }
-    }
-  }
-
-  /**
-   * Add a single villager to the scene: spawn the character, mark a wander
-   * state, and (for non-seed villagers) plant their home above them.
-   *
-   * @param villager - The villager to render.
-   */
-  private addCharacter(villager: Villager): void {
-    if (this.characters.has(villager.id)) {
-      return
-    }
-
-    const { x, y } = tileToPixel(villager.tile.column, villager.tile.row)
-
-    const character = new Character(this, x, y, {
-      name: villager.name,
-      texture: villager.sprite,
-      status: 'idle',
-      size: tileSize * 1.4
-    })
-
-    character.setDepth(villager.tile.row + 0.5)
-    this.characters.set(villager.id, character)
-    this.wanderers.set(villager.id, { home: { x, y }, target: undefined, pause: Math.random() * 2 })
-
-    // Plant a home only when the villager isn't standing on a seed tile —
-    // those tiles already have a baked house from the original layout.
-    if (!seedTileKeys.has(cellKey(villager.tile))) {
-      this.plantHome(villager)
-    }
-  }
-
-  /**
-   * Remove a villager (and their home, if dynamically planted).
-   *
-   * @param agentId - The villager id to remove.
-   */
-  private removeCharacter(agentId: string): void {
-    this.characters.get(agentId)?.destroy()
-    this.characters.delete(agentId)
-    this.wanderers.delete(agentId)
-
-    const home = this.spawnedHomes.get(agentId)
-
-    if (home !== undefined) {
-      home.destroy()
-      this.spawnedHomes.delete(agentId)
-    }
-  }
-
-  /**
-   * Draw a home for a spawned villager, one row above where they stand.
-   *
-   * @param villager - The villager whose home to plant.
-   */
-  private plantHome(villager: Villager): void {
-    const structure = activeTheme.sprites[villager.structure]
-
-    if (structure === undefined) {
-      return
-    }
-
-    const { x, y } = tileToPixel(villager.tile.column, villager.tile.row - 1)
-    const image = this.add.image(x, y + tileSize / 2, villager.structure)
-    image.setOrigin(0.5, 1)
-    image.setDepth(villager.tile.row - 1)
-    this.spawnedHomes.set(villager.id, image)
-  }
-
-  /** Create the player avatar at the spawn tile. */
-  private spawnPlayer(): void {
-    const { x, y } = tileToPixel(playerSpawn.column, playerSpawn.row)
-    const spec = activeTheme.characters[0]
-    const textureKey = spec?.key ?? ''
-
-    this.player = new Character(this, x, y, {
-      name: 'You',
-      texture: textureKey,
-      status: 'idle',
-      size: tileSize * 1.4,
-      showStatus: false
-    })
-
-    // Tint the player so they're visually distinct from the Planner (who
-    // shares the same citizen sheet).
-    this.player.setSpriteTint(0xfff0d0)
-    this.player.setDepth(playerSpawn.row + 0.5)
-  }
-
-  /**
-   * Spawn the shady arcade dealer in his corner. He never wanders or chats;
-   * the only thing he offers is a whispered "pst pst…" and, if you talk to him
-   * (E), a hidden game. Uses a forest-creature sheet for a suitably dodgy look.
-   */
-  private spawnShadyNpc(): void {
-    const { x, y } = tileToPixel(shadyNpcSpawn.column, shadyNpcSpawn.row)
-
-    this.shadyNpc = new Character(this, x, y, {
-      name: '???',
-      texture: 'forest-1',
-      status: 'idle',
-      size: tileSize * 1.4,
-      showStatus: false
-    })
-    this.shadyNpc.setDepth(shadyNpcSpawn.row + 0.5)
-
-    this.shadyBubble = this.add.text(x, y - tileSize * 0.7, 'pst pst…', {
-      fontFamily: 'ui-monospace, monospace',
-      fontSize: '12px',
-      color: '#ffe1a0',
-      backgroundColor: 'rgba(20, 16, 28, 0.85)',
-      padding: { x: 5, y: 3 }
-    })
-    this.shadyBubble.setOrigin(0.5, 1)
-    this.shadyBubble.setDepth(9001)
-    this.shadyBubble.setVisible(false)
-  }
-
-  private bindInput(): void {
-    const keyboard = this.input.keyboard
-
-    if (keyboard === null) {
-      return
-    }
-
-    this.cursors = keyboard.createCursorKeys()
-    this.keys = keyboard.addKeys('W,A,S,D') as Record<'W' | 'A' | 'S' | 'D', Phaser.Input.Keyboard.Key>
-    this.talkKey = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.E)
-
-    keyboard.disableGlobalCapture()
-  }
-
-  private movePlayer(delta: number): void {
-    const cursors = this.cursors
-    const keys = this.keys
-
-    if (cursors === undefined || keys === undefined) {
-      return
-    }
-
-    const step = (playerSpeed * delta) / 1000
-
-    let dx = 0
-    let dy = 0
-
-    if (cursors.left.isDown || keys.A.isDown) {
-      dx -= 1
-    }
-
-    if (cursors.right.isDown || keys.D.isDown) {
-      dx += 1
-    }
-
-    if (cursors.up.isDown || keys.W.isDown) {
-      dy -= 1
-    }
-
-    if (cursors.down.isDown || keys.S.isDown) {
-      dy += 1
-    }
-
-    if (dx === 0 && dy === 0) {
-      this.player.setMotion(this.player.currentFacing, false)
-
-      return
-    }
-
-    const facing: Facing = Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 'left' : 'right') : dy < 0 ? 'up' : 'down'
-    this.player.setMotion(facing, true)
-
-    const length = Math.hypot(dx, dy)
-
-    const nextX = this.player.x + (dx / length) * step
-    const nextY = this.player.y + (dy / length) * step
-
-    const margin = tileSize / 2
-
-    const clampedX = Phaser.Math.Clamp(nextX, margin, campColumns * tileSize - margin)
-    const clampedY = Phaser.Math.Clamp(nextY, margin, campRows * tileSize - margin)
-
-    if (!this.isBlocked(clampedX, this.player.y)) {
-      this.player.x = clampedX
-    }
-
-    if (!this.isBlocked(this.player.x, clampedY)) {
-      this.player.y = clampedY
-    }
-
-    this.player.setDepth(Math.floor(this.player.y / tileSize) + 0.5)
-  }
-
-  private isBlocked(x: number, y: number): boolean {
-    const column = Math.floor(x / tileSize)
-    const row = Math.floor(y / tileSize)
-
-    return this.furnishing.blocked.has(`${column},${row}`)
-  }
-
-  /**
-   * Find the closest villager (or empty plot) within the interaction radius
-   * and push the result into the overlay state. Villagers take precedence
-   * over plots.
-   */
-  private updateProximity(): void {
-    let closestId: string | undefined
-    let closestDistance = interactionRadius
-
-    for (const [id, character] of this.characters) {
-      const distance = Phaser.Math.Distance.Between(this.player.x, this.player.y, character.x, character.y)
-
-      if (distance < closestDistance) {
-        closestDistance = distance
-        closestId = id
-      }
-    }
-
-    // The dealer competes with villagers; if he's the nearest thing in range he
-    // wins, whispers "pst pst…", and suppresses the agent/plot prompts.
-    const shadyDistance = Phaser.Math.Distance.Between(this.player.x, this.player.y, this.shadyNpc.x, this.shadyNpc.y)
-    const shadyNear = shadyDistance < interactionRadius && shadyDistance < closestDistance
-
-    if (shadyNear !== this.nearbyShady) {
-      this.nearbyShady = shadyNear
-      this.shadyBubble.setVisible(shadyNear)
-      setNearbyShady(shadyNear)
-    }
-
-    if (shadyNear) {
-      closestId = undefined
-    }
-
-    let closestPlot: { column: number; row: number } | undefined
-    let plotDistance = interactionRadius
-
-    if (closestId === undefined && !shadyNear) {
-      for (const plot of this.activePlots()) {
-        const { x, y } = tileToPixel(plot.column, plot.row)
-        const distance = Phaser.Math.Distance.Between(this.player.x, this.player.y, x, y)
-
-        if (distance < plotDistance) {
-          plotDistance = distance
-          closestPlot = plot
-        }
-      }
-    }
-
-    if (closestId !== this.nearbyAgentId) {
-      if (this.nearbyAgentId !== undefined) {
-        this.characters.get(this.nearbyAgentId)?.setHighlighted(false)
-      }
-
-      if (closestId !== undefined) {
-        this.characters.get(closestId)?.setHighlighted(true)
-      }
-
-      this.nearbyAgentId = closestId
-      setNearbyAgent(closestId)
-    }
-
-    const plotKey = closestPlot !== undefined ? cellKey(closestPlot) : undefined
-
-    if (plotKey !== this.nearbyPlotKey) {
-      this.nearbyPlotKey = plotKey
-      setNearbyPlot(closestPlot)
-    }
-  }
-
+	private player!: Character
+	private world!: GeneratedWorld
+	private keys?: Record<string, Phaser.Input.Keyboard.Key>
+	private readonly characters = new Map<string, Character>()
+	private readonly wanderers = new Map<string, WanderState>()
+	private readonly crystals = new Map<string, Phaser.GameObjects.Image>()
+	private readonly motes: Mote[] = []
+	private readonly unsubscribers: Array<() => void> = []
+	private nearbyId?: string
+	private nearbyCuriosity?: Curiosity
+	private localResidents: Villager[] = []
+	private transitioning = false
+	private travelReadyAt = 0
+	private speedBoostUntil = 0
+	private readonly curiosityMarkers = new Map<string, Phaser.GameObjects.Arc>()
+	private readonly groundTextureKey = 'active-region-ground'
+	private route: Cell[] = []
+	private destination?: Phaser.GameObjects.Arc
+	private lastHudUpdate = 0
+	private lastDust = 0
+	private reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches
+
+	/** Create the scene identity. */
+	constructor() {
+		super('village')
+	}
+
+	/** Load original sprites; terrain is drawn procedurally. */
+	preload(): void {
+		for (const character of activeTheme.characters)
+			for (const direction of ['d', 's', 'u'])
+				for (const state of ['idle', 'walk'] as const) {
+					if (!this.textures.exists(character.key + '-' + direction + '-' + state))
+						this.load.spritesheet(
+							character.key + '-' + direction + '-' + state,
+							character.pathPrefix + '/' + direction + character[state].suffix + '.png',
+							{ frameWidth: character.frameSize, frameHeight: character.frameSize }
+						)
+				}
+		for (const sprite of Object.values(activeTheme.sprites)) if (!this.textures.exists(sprite.key)) this.load.image(sprite.key, sprite.path)
+	}
+
+	/** Generate a clearing and bind live agents and controls. */
+	create(): void {
+		this.characters.clear()
+		this.wanderers.clear()
+		this.curiosityMarkers.clear()
+		this.crystals.clear()
+		this.motes.length = 0
+		this.route = []
+		this.destination = undefined
+		this.lastHudUpdate = 0
+		this.lastDust = 0
+		this.nearbyId = undefined
+		this.nearbyCuriosity = undefined
+		this.transitioning = false
+		this.travelReadyAt = this.time.now + 650
+		this.speedBoostUntil = 0
+		this.world = generateWorld(progress().seed, activeTheme, [], progress().region)
+		// Locals are travellers, not fixed houses. Clear unused dwelling reservations.
+		for (const key of this.world.homes) this.world.blocked.delete(key)
+		this.world.homes.clear()
+		setWorld(this.world)
+		setNearbyAgent(undefined)
+		setNearbyPlot(undefined)
+		setNearbyShady(false)
+		this.registerAnimations()
+		this.drawGround()
+		this.drawObjects()
+		this.drawCrystals()
+		this.drawWayfinding()
+		const entry = this.entryCell()
+		const spawn = tileToPixel(entry.column, entry.row)
+		this.player = new Character(this, spawn.x, spawn.y, { name: 'You', texture: 'citizen-4', status: 'idle', size: 39, showStatus: false })
+		this.syncCharacters()
+		this.createAtmosphere()
+		this.bindInput()
+		this.cameras.main.setBackgroundColor(this.world.palette.deep)
+		this.cameras.main.setBounds(0, 0, campColumns * tileSize, campRows * tileSize)
+		this.cameras.main.startFollow(this.player, true, 0.09, 0.09)
+		this.applyZoom()
+		this.scale.on(Phaser.Scale.Events.RESIZE, this.applyZoom, this)
+		const scene = this
+		/** Replace only the generated scene. */
+		function regenerate(): void {
+			scene.scene.restart()
+		}
+		/** Return the avatar to the central clearing. */
+		function home(): void {
+			const center = tileToPixel(scene.world.spawn.column, scene.world.spawn.row)
+			scene.player.setPosition(center.x, center.y)
+			scene.route = []
+			scene.destination?.destroy()
+			announce('Back at the beginning of this trail.')
+		}
+		/** Forward the touch interaction button. */
+		function interact(): void {
+			scene.interact()
+		}
+		window.addEventListener('camp:regenerate', regenerate)
+		window.addEventListener('camp:home', home)
+		window.addEventListener('camp:interact', interact)
+		this.unsubscribers.push(
+			onRoster(function roster() {
+				scene.syncCharacters()
+			}),
+			onSpawned(function spawned(agent) {
+				if (
+					scene.localResidents.some(function current(local) {
+						return local.id === agent.id
+					})
+				)
+					scene.syncCharacters()
+			}),
+			onRemoved(function removed(id) {
+				if (
+					scene.localResidents.some(function current(local) {
+						return local.id === id
+					})
+				)
+					scene.syncCharacters()
+			}),
+			onAgentStatus(function status(id, state) {
+				scene.characters.get(id)?.setStatus(state)
+			})
+		)
+		this.events.once(Phaser.Scenes.Events.SHUTDOWN, function shutdown() {
+			for (const off of scene.unsubscribers.splice(0)) off()
+			scene.input.keyboard?.resetKeys()
+			scene.tweens.killAll()
+			if (scene.textures.exists(scene.groundTextureKey)) scene.textures.remove(scene.groundTextureKey)
+			setResidents([])
+			setNearbyAgent(undefined)
+			scene.scale.off(Phaser.Scale.Events.RESIZE, scene.applyZoom, scene)
+			window.removeEventListener('camp:regenerate', regenerate)
+			window.removeEventListener('camp:home', home)
+			window.removeEventListener('camp:interact', interact)
+		})
+	}
+
+	/** Keep a comfortable view across devices. */
+	private applyZoom(): void {
+		this.cameras.main.setZoom(this.scale.width < 600 ? 1.3 : this.scale.width < 1000 ? 1.65 : 1.85)
+	}
+
+	/** Place arrivals two tiles inward from the paired exit.
+	 * @returns A clear interior tile with no immediate transition trigger.
+	 */
+	private entryCell(): Cell {
+		const direction = progress().entryDirection
+		const exit = this.world.exits.find(function incoming(candidate) {
+			return candidate.direction === direction
+		})
+		if (!exit) return this.world.spawn
+		return {
+			column: exit.cell.column + (direction === 'west' ? 2 : direction === 'east' ? -2 : 0),
+			row: exit.cell.row + (direction === 'north' ? 2 : direction === 'south' ? -2 : 0)
+		}
+	}
+
+	/** Register directional animation strips once. */
+	private registerAnimations(): void {
+		for (const character of activeTheme.characters)
+			for (const direction of ['d', 's', 'u'])
+				for (const state of ['idle', 'walk'] as const) {
+					const key = character.key + '-' + direction + '-' + state
+					if (!this.anims.exists(key))
+						this.anims.create({
+							key,
+							frames: this.anims.generateFrameNumbers(key, { start: 0, end: character[state].frames - 1 }),
+							frameRate: state === 'walk' ? 9 : 3,
+							repeat: -1
+						})
+				}
+	}
+
+	/** Paint organic trail edges, rounded shores and seeded ground detail. */
+	private drawGround(): void {
+		const graphics = this.add.graphics().setDepth(-1000)
+		const palette = this.world.palette
+		const cells = new Map(
+			this.world.ground.map(function entry(cell) {
+				return [cellKey(cell), cell]
+			})
+		)
+		graphics.fillStyle(palette.grass).fillRect(0, 0, campColumns * tileSize, campRows * tileSize)
+		for (const cell of this.world.ground) {
+			const x = cell.column * tileSize
+			const y = cell.row * tileSize
+			if (cell.terrain === 'moss') graphics.fillStyle(palette.moss, 0.45).fillRoundedRect(x - 3, y - 3, 38, 38, 10)
+			if (cell.terrain === 'water') graphics.fillStyle(palette.shore).fillRoundedRect(x - 4, y - 4, 40, 40, 12)
+		}
+		for (const cell of this.world.ground) {
+			const x = cell.column * tileSize
+			const y = cell.row * tileSize
+			if (cell.terrain === 'water') {
+				graphics.fillStyle(palette.water).fillRoundedRect(x, y, tileSize, tileSize, 9)
+				for (const [dx, dy] of [
+					[1, 0],
+					[0, 1]
+				])
+					if (cells.get(cell.column + dx + ',' + (cell.row + dy))?.terrain === 'water') {
+						graphics.fillRect(x + (dx ? 16 : 0), y + (dy ? 16 : 0), 32, 32)
+					}
+			}
+		}
+		for (const cell of this.world.ground) {
+			const x = cell.column * tileSize
+			const y = cell.row * tileSize
+			if (cell.terrain === 'path') {
+				graphics.fillStyle(palette.path).fillCircle(x + 16, y + 16, 16)
+				graphics.lineStyle(32, palette.path)
+				for (const [dx, dy] of [
+					[1, 0],
+					[0, 1]
+				])
+					if (cells.get(cell.column + dx + ',' + (cell.row + dy))?.terrain === 'path')
+						graphics.lineBetween(x + 16, y + 16, x + 16 + dx * tileSize, y + 16 + dy * tileSize)
+			}
+		}
+		for (const cell of this.world.ground) {
+			const x = cell.column * tileSize
+			const y = cell.row * tileSize
+			if (cell.terrain === 'water') {
+				graphics.fillStyle(0xb9e0ca, 0.2).fillRect(x + 8 + cell.variation * 12, y + 12, 7, 1)
+			} else if (cell.terrain === 'path') {
+				graphics.fillStyle(0x695a3c, 0.2).fillRect(x + 8 + cell.variation * 14, y + 10, 2, 2)
+				graphics.fillStyle(0xf1d9a0, 0.24).fillRect(x + 12, y + 8 + cell.variation * 17, 3, 1)
+			} else {
+				graphics.fillStyle(palette.fleck, 0.36)
+				for (let i = 0; i < 2; i += 1) {
+					const dx = (cell.variation * 163 + i * 11) % 29
+					const dy = (cell.variation * 79 + i * 17) % 29
+					graphics.fillRect(x + dx, y + dy, 1, 2 + i).fillRect(x + dx + 1, y + dy + 2, 2, 1)
+				}
+			}
+		}
+		const center = tileToPixel(this.world.spawn.column, this.world.spawn.row)
+		graphics.fillStyle(palette.path, 0.95).fillCircle(center.x, center.y, 37)
+		graphics.lineStyle(1, 0xe8d69a, 0.45).strokeCircle(center.x, center.y, 29)
+		graphics
+			.lineStyle(1, 0x6b6345, 0.45)
+			.lineBetween(center.x - 15, center.y, center.x + 15, center.y)
+			.lineBetween(center.x, center.y - 15, center.x, center.y + 15)
+		graphics.generateTexture(this.groundTextureKey, campColumns * tileSize, campRows * tileSize)
+		this.add.image(0, 0, this.groundTextureKey).setOrigin(0).setDepth(-1000)
+		graphics.destroy()
+	}
+
+	/** Mark open-world trails and playful curiosities without cluttering the clearing. */
+	private drawWayfinding(): void {
+		const arrows = { north: '↑', east: '→', south: '↓', west: '←' }
+		for (const exit of this.world.exits) {
+			const point = tileToPixel(exit.cell.column, exit.cell.row)
+			this.add.circle(point.x, point.y, 18, 0xfff5df, 0.2).setStrokeStyle(1, 0xfff5df, 0.7).setDepth(-1)
+			this.add
+				.text(point.x, point.y, arrows[exit.direction], { fontFamily: 'sans-serif', fontSize: '24px', color: '#fff9e9' })
+				.setOrigin(0.5)
+				.setDepth(8000)
+			const x = point.x + (exit.direction === 'west' ? 48 : exit.direction === 'east' ? -48 : 0)
+			const y = point.y + (exit.direction === 'north' ? 34 : exit.direction === 'south' ? -34 : 26)
+			this.add
+				.text(x, y, 'Keep wandering', {
+					fontFamily: '"Outfit Variable", sans-serif',
+					fontSize: '9px',
+					color: '#263f49',
+					backgroundColor: '#fff7eb',
+					padding: { x: 5, y: 3 }
+				})
+				.setOrigin(0.5)
+				.setDepth(8000)
+		}
+		for (const curiosity of this.world.curiosities) {
+			const point = tileToPixel(curiosity.column, curiosity.row)
+			const complete = hasObjective('curiosities', curiosity.id)
+			const marker = this.add
+				.circle(point.x, point.y, 20)
+				.setStrokeStyle(1, complete ? 0xa8caba : 0xffddab, 0.8)
+				.setDepth(curiosity.row - 0.1)
+			this.curiosityMarkers.set(curiosity.id, marker)
+		}
+	}
+
+	/** Place ecology clusters and glowing landmarks. */
+	private drawObjects(): void {
+		for (const placement of this.world.objects) {
+			const point = tileToPixel(placement.column, placement.row)
+			const image = this.add
+				.image(point.x + (placement.offsetX ?? 0), point.y + tileSize / 2 + (placement.offsetY ?? 0), placement.sprite)
+				.setOrigin(0.5, 1)
+				.setDepth(placement.row + 0.4)
+			if (placement.sprite === 'lamp' || placement.sprite === 'campfire') {
+				const glow = this.add
+					.circle(point.x, point.y - 10, placement.sprite === 'campfire' ? 32 : 22, 0xffdc8b, 0.09)
+					.setDepth(placement.row + 0.45)
+					.setBlendMode(Phaser.BlendModes.ADD)
+				if (!this.reducedMotion)
+					this.tweens.add({ targets: glow, alpha: 0.18, scale: 1.12, duration: 1400 + placement.column * 17, yoyo: true, repeat: -1 })
+				if (placement.sprite === 'campfire' && !this.reducedMotion)
+					this.tweens.add({ targets: image, scaleY: 1.05, duration: 340, yoyo: true, repeat: -1 })
+			}
+		}
+	}
+
+	/** Place reachable collectible sparks. */
+	private drawCrystals(): void {
+		for (const cell of this.world.crystals) {
+			const key = cellKey(cell)
+			if (hasObjective('crystals', key)) continue
+			const point = tileToPixel(cell.column, cell.row)
+			const image = this.add
+				.image(point.x, point.y - 5, 'crystal')
+				.setDisplaySize(18, 23)
+				.setDepth(cell.row + 0.5)
+			if (!this.reducedMotion)
+				this.tweens.add({ targets: image, y: image.y - 5, duration: 1000 + cell.column * 21, yoyo: true, repeat: -1, ease: 'Sine.inOut' })
+			this.crystals.set(key, image)
+		}
+	}
+
+	/** Ambient motion never changes the generated layout. */
+	private createAtmosphere(): void {
+		if (this.reducedMotion) return
+		for (let i = 0; i < (this.world.weather === 'rain' ? 70 : 32); i += 1) {
+			const x = Phaser.Math.Between(0, campColumns * tileSize)
+			const y = Phaser.Math.Between(0, campRows * tileSize)
+			const rain = this.world.weather === 'rain'
+			const image = this.add
+				.circle(x, y, rain ? 0.7 : 1.2, rain ? 0xb7dedb : this.world.weather === 'leaves' ? 0xe7b865 : 0xf2e3a2, 0.55)
+				.setDepth(8000)
+			if (rain) image.setScale(1, 5)
+			this.motes.push({ image, x, y, phase: i * 1.7, speed: rain ? 130 + i : 5 + (i % 8) })
+		}
+	}
+
+	/** Bind keyboard and click/tap pathfinding. */
+	private bindInput(): void {
+		this.keys = this.input.keyboard?.addKeys('W,A,S,D,UP,DOWN,LEFT,RIGHT,E,SHIFT') as Record<string, Phaser.Input.Keyboard.Key> | undefined
+		this.input.keyboard?.disableGlobalCapture()
+		const scene = this
+		this.input.on('pointerdown', function pointToWalk(pointer: Phaser.Input.Pointer) {
+			if (scene.isPaused()) return
+			const point = scene.cameras.main.getWorldPoint(pointer.x, pointer.y)
+			const cell = { column: Math.floor(point.x / tileSize), row: Math.floor(point.y / tileSize) }
+			scene.route = findRoute(
+				{ column: Math.floor(scene.player.x / tileSize), row: Math.floor(scene.player.y / tileSize) },
+				cell,
+				scene.world.blocked
+			)
+			scene.destination?.destroy()
+			if (scene.route.length) {
+				const target = tileToPixel(cell.column, cell.row)
+				scene.destination = scene.add.circle(target.x, target.y, 7).setStrokeStyle(1, 0xf5dc9c, 0.9).setDepth(8001)
+			}
+		})
+	}
+
+	/** Determine whether a foreground panel owns input.
+	 * @returns Whether movement must pause.
+	 */
+	private isPaused(): boolean {
+		const focused = document.activeElement
+		return (
+			!!chatAgent() ||
+			spawnOpen() ||
+			skillsOpen() ||
+			usageOpen() ||
+			helpOpen() ||
+			mapOpen() ||
+			(doomOpen() && !doomMinimized()) ||
+			focused instanceof HTMLInputElement ||
+			focused instanceof HTMLTextAreaElement ||
+			focused instanceof HTMLSelectElement
+		)
+	}
+
+	/** Update movement, discoveries and atmosphere with bounded frame deltas.
+	 * @param time - Scene clock.
+	 * @param delta - Frame duration in milliseconds.
+	 */
+	override update(time: number, delta: number): void {
+		if (!this.player) return
+		const seconds = Math.min(delta, 40) / 1000
+		for (const mote of this.motes) {
+			mote.image.x = mote.x + Math.sin(time / 2500 + mote.phase) * 18
+			mote.image.y = (mote.y + (time / 1000) * mote.speed) % (campRows * tileSize)
+			mote.image.alpha = 0.3 + Math.sin(time / 1300 + mote.phase) * 0.2
+		}
+		if (!this.isPaused()) {
+			this.movePlayer(seconds, time)
+			this.updateProximity()
+			this.checkDiscoveries()
+			if (this.checkTravel()) return
+			if (this.keys?.E && Phaser.Input.Keyboard.JustDown(this.keys.E)) this.interact()
+		} else {
+			this.player.setMotion(this.player.currentFacing, false)
+			if (this.keys?.E) Phaser.Input.Keyboard.JustDown(this.keys.E)
+		}
+		this.updateWanderers(seconds)
+		this.player.syncOverlay()
+		for (const character of this.characters.values()) character.syncOverlay()
+		if (time - this.lastHudUpdate > 100) {
+			setPlayerPosition({ x: this.player.x, y: this.player.y })
+			this.lastHudUpdate = time
+		}
+	}
+
+	/** Move using normalized input or a planned route.
+	 * @param seconds - Capped frame seconds.
+	 * @param time - Scene time for dust throttling.
+	 */
+	private movePlayer(seconds: number, time: number): void {
+		const keys = this.keys
+		let dx = Number(!!(keys?.D.isDown || keys?.RIGHT.isDown)) - Number(!!(keys?.A.isDown || keys?.LEFT.isDown))
+		let dy = Number(!!(keys?.S.isDown || keys?.DOWN.isDown)) - Number(!!(keys?.W.isDown || keys?.UP.isDown))
+		let step = (keys?.SHIFT.isDown ? 185 : 110) * (time < this.speedBoostUntil ? 1.6 : 1) * seconds
+		if (dx || dy) {
+			this.route = []
+			this.destination?.destroy()
+		} else if (this.route.length) {
+			const next = tileToPixel(this.route[0].column, this.route[0].row)
+			dx = next.x - this.player.x
+			dy = next.y - this.player.y
+			const distance = Math.hypot(dx, dy)
+			if (distance <= step) {
+				step = distance
+				this.route.shift()
+				if (!this.route.length) this.destination?.destroy()
+			}
+		}
+		if (!dx && !dy) {
+			this.player.setMotion(this.player.currentFacing, false)
+			return
+		}
+		const facing: Facing = Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 'left' : 'right') : dy < 0 ? 'up' : 'down'
+		this.player.setMotion(facing, true)
+		const length = Math.hypot(dx, dy)
+		const nextX = Phaser.Math.Clamp(this.player.x + (dx / length) * step, tileSize, (campColumns - 1) * tileSize - 1)
+		const nextY = Phaser.Math.Clamp(this.player.y + (dy / length) * step, tileSize, (campRows - 1) * tileSize - 1)
+		if (!this.isBlocked(nextX, this.player.y)) this.player.x = nextX
+		if (!this.isBlocked(this.player.x, nextY)) this.player.y = nextY
+		this.player.setDepth(this.player.y / tileSize + 0.5)
+		if (!this.reducedMotion && time - this.lastDust > 140) {
+			const dust = this.add.circle(this.player.x, this.player.y + 13, 2, 0xe3d3a0, 0.3).setDepth(this.player.depth - 0.1)
+			this.tweens.add({
+				targets: dust,
+				alpha: 0,
+				y: dust.y - 5,
+				duration: 450,
+				onComplete: function removeDust() {
+					dust.destroy()
+				}
+			})
+			this.lastDust = time
+		}
+	}
+
+	/** Test generated collision cells.
+	 * @param x - World pixel x.
+	 * @param y - World pixel y.
+	 * @returns Whether movement is blocked.
+	 */
+	private isBlocked(x: number, y: number): boolean {
+		return this.world.blocked.has(Math.floor(x / tileSize) + ',' + Math.floor(y / tileSize))
+	}
+
+	/** Find the nearest interaction target for the DOM and sprite cues. */
+	private updateProximity(): void {
+		let nearest: string | undefined
+		let distance = interactionRadius
+		for (const [id, character] of this.characters) {
+			const candidate = Phaser.Math.Distance.BetweenPoints(this.player, character)
+			if (candidate < distance) {
+				nearest = id
+				distance = candidate
+			}
+		}
+		this.nearbyId = nearest
+		this.nearbyCuriosity = undefined
+		if (!nearest) {
+			for (const curiosity of this.world.curiosities) {
+				const point = tileToPixel(curiosity.column, curiosity.row)
+				const candidate = Phaser.Math.Distance.BetweenPoints(this.player, point)
+				if (candidate < distance) {
+					this.nearbyCuriosity = curiosity
+					distance = candidate
+				}
+			}
+		}
+		setNearbyAgent(nearest)
+		for (const [id, character] of this.characters) character.setHighlighted(id === nearest)
+		for (const [id, marker] of this.curiosityMarkers) marker.setAlpha(id === this.nearbyCuriosity?.id ? 1 : 0.45)
+	}
+
+	/** Talk to a local or play with the nearest curiosity. */
+	private interact(): void {
+		if (this.isPaused()) return
+		this.updateProximity()
+		if (this.nearbyId) {
+			this.route = []
+			this.destination?.destroy()
+			openChat(this.nearbyId)
+			return
+		}
+		const curiosity = this.nearbyCuriosity
+		if (!curiosity) return
+		if (!completeObjective('curiosities', curiosity.id, curiosity.outcome + ' · +' + curiosity.reward + ' XP', curiosity.reward)) {
+			announce(curiosity.outcome)
+			return
+		}
+		this.curiosityMarkers.get(curiosity.id)?.setStrokeStyle(1, 0xa8caba, 0.65)
+		playChime(true)
+		this.playCuriosity(curiosity)
+	}
+
+	/** Give each curiosity a visible, useful reward beyond its story.
+	 * @param curiosity - Newly completed world interaction.
+	 */
+	private playCuriosity(curiosity: Curiosity): void {
+		if (curiosity.effect === 'speed-burst') {
+			this.speedBoostUntil = this.time.now + 12_000
+			announce(curiosity.outcome + ' · Light feet for 12 seconds!')
+		} else if (curiosity.effect === 'reveal-spark') {
+			const player = this.player
+			const nearest = [...this.crystals.values()].sort(function distance(a, b) {
+				return Phaser.Math.Distance.BetweenPoints(player, a) - Phaser.Math.Distance.BetweenPoints(player, b)
+			})[0]
+			if (nearest) {
+				this.route = findRoute(
+					{ column: Math.floor(player.x / tileSize), row: Math.floor(player.y / tileSize) },
+					{ column: Math.floor(nearest.x / tileSize), row: Math.floor((nearest.y + 5) / tileSize) },
+					this.world.blocked
+				)
+				this.destination?.destroy()
+				this.destination = this.add.circle(nearest.x, nearest.y, 17).setStrokeStyle(2, 0xffddab).setDepth(8001)
+				announce(curiosity.outcome + ' · Follow the trail to a hidden spark.')
+			}
+		}
+		const point = tileToPixel(curiosity.column, curiosity.row)
+		for (let index = 0; index < (this.reducedMotion ? 4 : 18); index += 1) {
+			const angle = (index * Math.PI * 2) / 18
+			const mote = this.add.circle(point.x + Math.cos(angle) * 12, point.y + Math.sin(angle) * 12, 2, 0xffdf9e, 0.9).setDepth(8002)
+			this.tweens.add({
+				targets: mote,
+				x: mote.x + (this.reducedMotion ? 0 : Math.cos(angle) * 80),
+				y: mote.y + (this.reducedMotion ? 0 : Math.sin(angle) * 80 - 30),
+				alpha: 0,
+				duration: this.reducedMotion ? 600 : 1800,
+				onComplete: function removeMote() {
+					mote.destroy()
+				}
+			})
+		}
+	}
+
+	/** Cross a trail endpoint, leaving enough time and space for a safe arrival.
+	 * @returns Whether a region transition was started.
+	 */
+	private checkTravel(): boolean {
+		if (this.transitioning || this.time.now < this.travelReadyAt) return false
+		for (const exit of this.world.exits) {
+			const point = tileToPixel(exit.cell.column, exit.cell.row)
+			if (Phaser.Math.Distance.BetweenPoints(this.player, point) > 19) continue
+			this.transitioning = true
+			this.route = []
+			this.input.keyboard?.resetKeys()
+			if (!travel(exit.direction)) {
+				this.transitioning = false
+				announce('The trail loops back here. Try another direction.')
+				return false
+			}
+			return true
+		}
+		return false
+	}
+
+	/** Collect sparks and reveal landmarks through exploration. */
+	private checkDiscoveries(): void {
+		for (const [key, image] of this.crystals)
+			if (Phaser.Math.Distance.BetweenPoints(this.player, image) < 27) {
+				if (completeObjective('crystals', key, '+25 XP · A little spark of possibility.')) playChime()
+				this.tweens.killTweensOf(image)
+				image.destroy()
+				this.crystals.delete(key)
+			}
+		for (const landmark of this.world.landmarks) {
+			const point = tileToPixel(landmark.column, landmark.row)
+			if (
+				Phaser.Math.Distance.BetweenPoints(this.player, point) < 65 &&
+				completeObjective('discoveries', landmark.id, 'Discovered ' + landmark.name.toLowerCase() + ' · +50 XP')
+			)
+				playChime(true)
+		}
+	}
+
+	/** Reconcile only this region's locals; saved companions never reshape terrain. */
+	private syncCharacters(): void {
+		const scene = this
+		const { seed, region } = this.world
+		const next = generateResidents(seed, region.x, region.y).map(function positioned(generated) {
+			const saved = villagerById(generated.id)
+			return { ...generated, ...saved, encounter: generated.encounter, tile: { ...scene.world.residentSites[generated.encounter!.key.slot] } }
+		})
+		for (const local of next) {
+			const previous = this.localResidents.find(function matches(candidate) {
+				return candidate.id === local.id
+			})
+			if (previous && (previous.name !== local.name || previous.sprite !== local.sprite)) this.removeCharacter(local.id)
+			this.addCharacter(local)
+		}
+		this.localResidents = next
+		setResidents(next)
+	}
+
+	/** Add a local at their generated encounter slot.
+	 * @param agent - Positioned local, including persisted editable details.
+	 */
+	private addCharacter(agent: Villager): void {
+		if (this.characters.has(agent.id)) return
+		const site = agent.tile
+		const point = tileToPixel(site.column, site.row)
+		const texture = activeTheme.characters.some(function matches(spec) {
+			return spec.key === agent.sprite
+		})
+			? agent.sprite
+			: 'citizen-1'
+		const character = new Character(this, point.x, point.y, { name: agent.name, texture, status: agentStatuses()[agent.id] ?? 'idle', size: 39 })
+		character.setDepth(site.row + 0.5)
+		this.characters.set(agent.id, character)
+		this.wanderers.set(agent.id, { home: site, pause: 1 + agent.encounter!.key.slot * 0.7 })
+	}
+
+	/** Remove a local and their floating labels.
+	 * @param id - Resident identity.
+	 */
+	private removeCharacter(id: string): void {
+		this.characters.get(id)?.destroy()
+		this.characters.delete(id)
+		this.wanderers.delete(id)
+	}
+
+	/** Let villagers explore locally and stop when approached.
+	 * @param seconds - Capped frame duration.
+	 */
+	private updateWanderers(seconds: number): void {
+		for (const [id, state] of this.wanderers) {
+			const character = this.characters.get(id)!
+			if (chatAgent()?.id === id || this.nearbyId === id) {
+				character.setMotion('down', false)
+				state.target = undefined
+				continue
+			}
+			if (!state.target) {
+				state.pause -= seconds
+				if (state.pause > 0) continue
+				const home = tileToPixel(state.home.column, state.home.row)
+				const target = { x: home.x + (Math.random() - 0.5) * 100, y: home.y + Math.random() * 40 }
+				if (!this.isBlocked(target.x, target.y)) state.target = target
+				state.pause = 2 + Math.random() * 4
+				continue
+			}
+			const dx = state.target.x - character.x
+			const dy = state.target.y - character.y
+			const distance = Math.hypot(dx, dy)
+			const step = 27 * seconds
+			if (distance < step) {
+				state.target = undefined
+				character.setMotion(character.currentFacing, false)
+				continue
+			}
+			const x = character.x + (dx / distance) * step
+			const y = character.y + (dy / distance) * step
+			if (this.isBlocked(x, y)) {
+				state.target = undefined
+				character.setMotion(character.currentFacing, false)
+				continue
+			}
+			character.setPosition(x, y)
+			character.setDepth(y / tileSize + 0.5)
+			character.setMotion(Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 'left' : 'right') : dy < 0 ? 'up' : 'down', true)
+		}
+	}
 }
