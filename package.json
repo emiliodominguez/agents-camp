@@ -17,25 +17,25 @@
 		"assets:prepare": "tsx scripts/prepare-sprites.ts"
 	},
 	"dependencies": {
-		"@anthropic-ai/claude-agent-sdk": "^0.3.283",
+		"@anthropic-ai/claude-agent-sdk": "^0.3.346",
 		"@fontsource-variable/bricolage-grotesque": "5.3.0",
 		"@fontsource-variable/outfit": "5.3.0",
 		"@phosphor-icons/core": "2.1.1",
-		"phaser": "^4.2.1",
-		"solid-js": "^1.9.15",
-		"ws": "^8.22.0"
+		"phaser": "^4.3.0",
+		"solid-js": "^1.9.21",
+		"ws": "^8.23.2"
 	},
 	"devDependencies": {
-		"@types/node": "^26.6.3",
-		"@types/ws": "^8.18.1",
-		"concurrently": "^10.0.5",
-		"prettier": "^3.9.9",
-		"sass": "^1.105.0",
-		"sharp": "^0.35.4",
-		"tsx": "^4.23.15",
+		"@types/node": "^26.6.12",
+		"@types/ws": "^8.18.2",
+		"concurrently": "^10.1.0",
+		"prettier": "^3.10.2",
+		"sass": "^1.109.0",
+		"sharp": "^0.35.6",
+		"tsx": "^4.23.16",
 		"typescript": "^7.0.2",
-		"vite": "^8.3.1",
-		"vite-plugin-solid": "^2.11.14"
+		"vite": "^8.4.2",
+		"vite-plugin-solid": "^2.11.17"
 	},
 	"engines": {
 		"node": ">=22.12.0"
