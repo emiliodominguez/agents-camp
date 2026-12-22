@@ -1,4 +1,4 @@
-import { createServer } from 'node:http'
+import { createServer, type IncomingMessage } from 'node:http'
 
 import { WebSocketServer, type WebSocket } from 'ws'
 
@@ -9,6 +9,7 @@ import type { ClientMessage, ServerMessage, UsageSnapshot, VillagerUsage } from 
 import { createSession, defaultAgentHarness, harnessStatuses as runtimeStatuses, type AgentSession } from './harnesses'
 import { buildSessionHandoff } from './harnesses/handoff'
 import { createMockSession } from './harnesses/mock-session'
+import { isOriginAllowed, listenHost, parseAllowedOrigins } from './network'
 import { listSkills } from './skills'
 import {
 	appendTranscriptLine,
@@ -32,6 +33,7 @@ try {
 
 const port = Number(process.env.AGENT_PORT ?? 8787)
 const mockOnly = process.env.AGENT_MOCK === '1'
+const allowedOrigins = parseAllowedOrigins(process.env.AGENT_ALLOWED_ORIGINS)
 
 /** Report an explicit local-dialogue preview honestly without touching a provider.
  * @returns Runtime availability for the selected server mode.
@@ -87,7 +89,14 @@ const httpServer = createServer((request, response) => {
 	response.end('Upgrade required')
 })
 
-const webSocketServer = new WebSocketServer({ server: httpServer, path: '/agents', maxPayload: 65536 })
+const webSocketServer = new WebSocketServer({
+	server: httpServer,
+	path: '/agents',
+	maxPayload: 65536,
+	verifyClient: function verifyOrigin({ req }: { req: IncomingMessage }) {
+		return isOriginAllowed(req.headers.origin, allowedOrigins)
+	}
+})
 
 /** The current roster, loaded once on boot; saves on every mutation. */
 let roster: Villager[] = loadRoster().map((villager) => ({
@@ -523,7 +532,7 @@ webSocketServer.on('connection', (socket) => {
 	})
 })
 
-httpServer.listen(port, () => {
+httpServer.listen(port, listenHost, () => {
 	// eslint-disable-next-line no-console
 	const address = httpServer.address()
 	console.log(`agent backend listening on ws://localhost:${typeof address === 'object' && address !== null ? address.port : port}/agents`)

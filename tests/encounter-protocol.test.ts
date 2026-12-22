@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
@@ -316,4 +316,25 @@ test('path-safe legacy IDs longer than 120 characters retain history and managem
 		return message.type === 'error'
 	})
 	assert.ok(unknown.type === 'error' && unknown.message === 'Unknown villager')
+})
+
+test('the backend refuses other websites and stays off the network', async function network(t) {
+	const { address } = await startFixture(t.after.bind(t))
+	const refused = new WebSocket(address, { origin: 'https://example.com' })
+	const [failure] = await once(refused, 'error')
+	assert.match(String(failure), /401/)
+
+	const page = new WebSocket(address, { origin: 'http://localhost:5180' })
+	await once(page, 'open')
+	page.terminate()
+
+	const external = Object.values(networkInterfaces())
+		.flat()
+		.find(function reachable(entry) {
+			return entry?.family === 'IPv4' && !entry.internal
+		})
+	if (external === undefined) return
+	const outside = new WebSocket(address.replace('localhost', external.address))
+	const [unreachable] = await once(outside, 'error')
+	assert.match(String(unreachable), /ECONNREFUSED/)
 })

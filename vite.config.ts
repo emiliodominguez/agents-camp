@@ -8,11 +8,11 @@ export default defineConfig({
   server: {
     port: 5180,
     // Proxy the agent backend WebSocket so the browser connects same-origin.
+    // The page's own Origin is passed on because the backend checks it.
     proxy: {
       '/agents': {
-        target: `ws://localhost:${agentPort}`,
-        ws: true,
-        rewriteWsOrigin: true
+        target: `ws://127.0.0.1:${agentPort}`,
+        ws: true
       }
     }
   }

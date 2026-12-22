@@ -70,6 +70,12 @@ Important defaults:
 - `CODEX_BIN=codex`
 - `CLAUDE_AGENT_MODEL=claude-sonnet-4-6`
 
+## Opening the camp to the network
+
+The backend listens on `127.0.0.1` and refuses pages from other origins, because agents run commands on this machine and there is no login.
+
+To use the camp from another device, run `pnpm dev:server` with `AGENT_ALLOWED_ORIGINS=http://<this machine's IP>:5180` and `pnpm dev:web --host`. Anyone on that network can then run commands as you, so do it only on a network you trust.
+
 ## Commit Hygiene
 
 - Keep source filenames kebab-case, except conventional entry/config names.
