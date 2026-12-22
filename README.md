@@ -125,6 +125,10 @@ Configuration lives in `.env` (copy from `.env.example`):
 - `CLAUDE_AGENT_MODEL` overrides the Claude model.
 - `CODEX_BIN` and `CODEX_AGENT_MODEL` configure the Codex harness.
 - `AGENT_PORT` changes the backend WebSocket port.
+- `AGENT_ALLOWED_ORIGINS` allows pages from other addresses to connect.
+
+The backend only accepts this machine. See `docs/development.md` to open it to
+the network on purpose.
 
 Other scripts: `pnpm dev:web`, `pnpm dev:server`, `pnpm build`,
 `pnpm check`, and `pnpm check:assets`.
