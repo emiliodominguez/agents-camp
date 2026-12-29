@@ -2,7 +2,7 @@
 
 ## Setup
 
-Use Node 22.12+ and pnpm 12.6.
+Use Node 22.12+ and pnpm 12.31.
 
 ```bash
 pnpm install

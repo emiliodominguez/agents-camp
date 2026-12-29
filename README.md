@@ -109,7 +109,7 @@ See `docs/architecture.md` for the runtime data flow and persistence model.
 ## Run
 
 ```bash
-# Node 22.12+ and pnpm 12.6
+# Node 22.12+ and pnpm 12.31
 pnpm install
 pnpm dev   # web on http://localhost:5180, backend on ws://localhost:8787
 ```
